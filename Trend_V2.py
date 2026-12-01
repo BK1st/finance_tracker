@@ -1046,7 +1046,8 @@ TREND_FREQUENCY_OPTIONS = [
 
 
 def render_resizable_plotly_chart(
-    fig, key, on_select=None, selection_mode=None
+    fig, key, on_select=None, selection_mode=None,
+    display_frequency_key=None,
 ):
   frequency = None
   if (
@@ -1062,7 +1063,7 @@ def render_resizable_plotly_chart(
         '차트 표시 주기',
         options=TREND_FREQUENCY_OPTIONS,
         index=TREND_FREQUENCY_OPTIONS.index(default_frequency),
-        key=f'{key}_display_frequency',
+        key=display_frequency_key or f'{key}_display_frequency',
         help=(
             '이 차트의 표시 주기만 바꿉니다. 데이터 점에 마우스를 '
             '올리면 해당 그룹의 보유종목별 손익 또는 수익률을 봅니다.'
@@ -6423,6 +6424,9 @@ if menu in (
                   ),
                   on_select='rerun' if can_drill_down else None,
                   selection_mode='points' if can_drill_down else None,
+                  display_frequency_key=(
+                      f'daily_eval_chart_{chart_index}_display_frequency'
+                  ),
               )
               if not can_drill_down:
                 continue
@@ -6640,6 +6644,10 @@ if menu in (
                   key=(
                       f'daily_eval_chart_{chart_index}_drilldown_'
                       f'{selection_token}'
+                  ),
+                  display_frequency_key=(
+                      f'daily_eval_chart_{chart_index}_'
+                      'drilldown_display_frequency'
                   ),
               )
       elif active_views:
