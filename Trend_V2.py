@@ -4754,6 +4754,8 @@ if menu in (
           sub = grp_agg_g2[grp_agg_g2[group_col] == grp].dropna(
               subset=['주기별 평가손익']
           )
+          if group_col in ['item_name', 'category4']:
+            sub = sub[sub['총평가금액'] > 0]
           fig_period_p.add_trace(
               go.Bar(
                   x=sub['Chart_Date'],
@@ -4799,6 +4801,8 @@ if menu in (
           sub = grp_agg_g3[grp_agg_g3[group_col] == grp].dropna(
               subset=['주기별 수익률']
           )
+          if group_col in ['item_name', 'category4']:
+            sub = sub[sub['총평가금액'] > 0]
           fig_period_ret.add_trace(
               go.Bar(
                   x=sub['Chart_Date'],
