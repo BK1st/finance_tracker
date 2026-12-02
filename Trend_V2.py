@@ -1777,12 +1777,18 @@ def get_summary_calculation_dates(
 
 
 def calculate_combined_cumulative_return(
-    metrics, profit_column='주기별 평가손익', base_column='합산기준액'
+    metrics, profit_column='주기별 평가손익', base_column='합산기준액',
+    start_date=None,
 ):
   if metrics.empty or not {profit_column, base_column, 'Date'}.issubset(
       metrics.columns
   ):
     return np.nan
+  if start_date is not None:
+    selected_dates = pd.to_datetime(
+        metrics['Date'], errors='coerce'
+    ) >= pd.Timestamp(start_date)
+    metrics = metrics.loc[selected_dates]
   valid = metrics[
       profit_column
   ].notna() & metrics[base_column].notna() & (metrics[base_column] > 0)
@@ -4181,14 +4187,24 @@ if menu in (
               corrected_growth_factor = 1 + (
                   grp_agg['주기별 수익률'].fillna(0) / 100
               )
+              selected_period_mask = (
+                  pd.to_datetime(grp_agg['Date'], errors='coerce')
+                  >= pd.Timestamp(start_date)
+              )
+              selected_period_returns = grp_agg.loc[
+                  selected_period_mask
+              ].assign(
+                  _corrected_growth_factor=corrected_growth_factor.loc[
+                      selected_period_mask
+                  ]
+              )
               corrected_cumulative_return = (
-                  grp_agg.assign(
-                      _corrected_growth_factor=corrected_growth_factor
-                  )
+                  selected_period_returns
                   .groupby(group_col)['_corrected_growth_factor']
                   .cumprod()
                   .sub(1)
                   .mul(100)
+                  .reindex(grp_agg.index)
               )
             else:
               corrected_cumulative_return = np.where(
@@ -4516,7 +4532,9 @@ if menu in (
             ).get(benchmark_label, np.nan)
           summary_table_data.append(benchmark_row)
 
-        total_ret = calculate_combined_cumulative_return(grp_agg_summary)
+        total_ret = calculate_combined_cumulative_return(
+            grp_agg_summary, start_date=start_date
+        )
         total_summary_row = {
             prefix: '전체 합산',
             '선택구간 누적 평가 손익 (원)': total_pl_sum,
@@ -5426,7 +5444,13 @@ if menu in (
               pd.Timestamp(start_date)
               >= pd.Timestamp(BJ_PORTFOLIO_ASSUMED_FROM)
           ):
-            bj_mask = grp_agg['whose'] == 'BJ'
+            bj_mask = (
+                (grp_agg['whose'] == 'BJ')
+                & (
+                    pd.to_datetime(grp_agg['Date'], errors='coerce')
+                    >= pd.Timestamp(start_date)
+                )
+            )
             bj_growth_factor = 1 + (
                 grp_agg.loc[bj_mask, '주기별 수익률'].fillna(0) / 100
             )
@@ -5565,7 +5589,9 @@ if menu in (
               bj_year_return_label: np.nan,
           })
 
-        total_ret = calculate_combined_cumulative_return(agg_whose_summary)
+        total_ret = calculate_combined_cumulative_return(
+            agg_whose_summary, start_date=start_date
+        )
         total_drawdown_amount, total_drawdown_rate = calculate_drawdown(
             total_eval_sum, history_total_peak
         )
