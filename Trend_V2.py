@@ -1778,16 +1778,24 @@ def get_summary_calculation_dates(
 
 def calculate_combined_cumulative_return(
     metrics, profit_column='주기별 평가손익', base_column='합산기준액',
-    start_date=None,
+    start_date=None, exclude_start_date_group=None,
 ):
   if metrics.empty or not {profit_column, base_column, 'Date'}.issubset(
       metrics.columns
   ):
     return np.nan
   if start_date is not None:
-    selected_dates = pd.to_datetime(
-        metrics['Date'], errors='coerce'
-    ) >= pd.Timestamp(start_date)
+    metric_dates = pd.to_datetime(metrics['Date'], errors='coerce')
+    selected_dates = metric_dates >= pd.Timestamp(start_date)
+    if (
+        exclude_start_date_group is not None
+        and exclude_start_date_group[0] in metrics.columns
+    ):
+      group_column, group_value = exclude_start_date_group
+      selected_dates &= ~(
+          (metric_dates == pd.Timestamp(start_date))
+          & (metrics[group_column] == group_value)
+      )
     metrics = metrics.loc[selected_dates]
   valid = metrics[
       profit_column
@@ -5448,7 +5456,7 @@ if menu in (
                 (grp_agg['whose'] == 'BJ')
                 & (
                     pd.to_datetime(grp_agg['Date'], errors='coerce')
-                    >= pd.Timestamp(start_date)
+                    > pd.Timestamp(start_date)
                 )
             )
             bj_growth_factor = 1 + (
@@ -5590,7 +5598,9 @@ if menu in (
           })
 
         total_ret = calculate_combined_cumulative_return(
-            agg_whose_summary, start_date=start_date
+            agg_whose_summary,
+            start_date=start_date,
+            exclude_start_date_group=('whose', 'BJ'),
         )
         total_drawdown_amount, total_drawdown_rate = calculate_drawdown(
             total_eval_sum, history_total_peak
