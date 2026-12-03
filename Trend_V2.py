@@ -5037,6 +5037,7 @@ if menu in (
         if menu != '트렌드 리포트' and group_col in [
             'account_num',
             'account_type',
+            'category1',
             'category2',
             'category4',
         ]:
@@ -5053,13 +5054,35 @@ if menu in (
             )
 
           all_filter_items = sorted(raw_df[group_col].dropna().unique().tolist())
-          target_group_options = (
-              ['보유 항목별', '계좌별', 'whose별', '계좌유형별']
-              if group_col == 'category4'
-              else ['category4별', '보유 항목별']
-          )
+          if group_col == 'category4':
+            target_group_options = [
+                'category1별',
+                'category4별',
+                '보유 항목별',
+                '계좌별',
+                'whose별',
+                '계좌유형별',
+            ]
+          elif group_col == 'category1':
+            target_group_options = [
+                'category1별',
+                'category2별',
+                'category4별',
+                '보유 항목별',
+                '계좌별',
+                'whose별',
+                '계좌유형별',
+            ]
+          else:
+            target_group_options = [
+                'category1별',
+                'category4별',
+                '보유 항목별',
+            ]
           target_group_columns = {
+              'category1별': 'category1',
               'category4별': 'category4',
+              'category2별': 'category2',
               '보유 항목별': 'item_name',
               '계좌별': 'account_num',
               'whose별': 'whose',
