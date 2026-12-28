@@ -1045,6 +1045,31 @@ TREND_FREQUENCY_OPTIONS = [
 ]
 
 
+def set_all_chart_display_frequencies(frequency):
+  if frequency not in TREND_FREQUENCY_OPTIONS:
+    raise ValueError(f'지원하지 않는 차트 표시 주기입니다: {frequency}')
+  for state_key in list(st.session_state.keys()):
+    if state_key.endswith('_display_frequency'):
+      st.session_state[state_key] = frequency
+
+
+def sync_global_chart_frequency_from_query():
+  frequency = st.session_state['trend_freq_str']
+  st.session_state['trend_global_display_frequency'] = frequency
+
+
+def apply_query_chart_frequency():
+  frequency = st.session_state['trend_freq_str']
+  st.session_state['trend_global_display_frequency'] = frequency
+  set_all_chart_display_frequencies(frequency)
+
+
+def apply_global_chart_frequency():
+  frequency = st.session_state['trend_global_display_frequency']
+  st.session_state['trend_freq_str'] = frequency
+  set_all_chart_display_frequencies(frequency)
+
+
 def render_resizable_plotly_chart(
     fig, key, on_select=None, selection_mode=None,
     display_frequency_key=None,
@@ -2946,6 +2971,15 @@ if menu in (
               help='선택한 벤치마크 지수의 수익률 트렌드가 표시됩니다.',
           )
 
+      if menu != 'SUMMARY':
+        st.selectbox(
+            '조회 시 기본 차트 표시 주기',
+            options=freq_options,
+            key='trend_freq_str',
+            on_change=sync_global_chart_frequency_from_query,
+            help='계산 후 모든 차트에 처음 적용할 표시 주기입니다. 각 차트에서 개별 변경할 수도 있습니다.',
+        )
+
       d_col1, d_col2 = st.columns(2)
       with d_col1:
         if menu == 'SUMMARY':
@@ -2981,10 +3015,16 @@ if menu in (
         )
 
       st.write('---')
-      run_button = st.button('🚀 데이터 계산 실행 (Run)')
+      run_button = st.button(
+          '🚀 데이터 계산 실행 (Run)',
+          on_click=apply_query_chart_frequency
+          if menu != 'SUMMARY' else None,
+      )
       refresh_market_button = st.button(
           '🔄 시세 새로고침 후 계산',
           help='기본 계산은 15분간 시세 캐시를 사용합니다. 이 버튼은 시세를 다시 조회합니다.',
+          on_click=apply_query_chart_frequency
+          if menu != 'SUMMARY' else None,
       )
 
     if run_button or refresh_market_button:
@@ -3766,6 +3806,30 @@ if menu in (
             '이전 계산 결과에는 일간 원본이 저장되어 있지 않습니다. '
             '주기 변경 기능을 사용하려면 데이터 계산을 한 번 다시 실행해 주세요.'
         )
+      else:
+        if (
+            st.session_state.get('trend_global_display_frequency')
+            not in TREND_FREQUENCY_OPTIONS
+        ):
+          st.session_state['trend_global_display_frequency'] = (
+              st.session_state.get(
+                  'trend_freq_str', '일간 (주말 제외)'
+              )
+          )
+        frequency_col, apply_frequency_col = st.columns([2, 1])
+        with frequency_col:
+          st.selectbox(
+              '전체 차트 표시 주기',
+              options=TREND_FREQUENCY_OPTIONS,
+              key='trend_global_display_frequency',
+          )
+        with apply_frequency_col:
+          st.button(
+              '전체 차트에 주기 적용',
+              key='apply_global_chart_frequency',
+              on_click=apply_global_chart_frequency,
+              help='선택한 주기를 모든 차트에 적용합니다. 각 차트의 주기 선택기로 개별 변경도 가능합니다.',
+          )
       active_views = st.session_state.get('trend_view_types', all_view_types)
 
       layout_setting = '1열 (기존 세로 배치)'
