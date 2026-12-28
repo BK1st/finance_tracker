@@ -93,6 +93,7 @@ def init_db():
     count = 0
     try:
         cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
         # 포트폴리오 테이블 생성
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS portfolio (
