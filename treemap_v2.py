@@ -738,17 +738,48 @@ def is_korean_ticker(ticker):
     return str(ticker or "").upper().endswith((".KS", ".KQ"))
 
 
+TREEMAP_CONFIGURATION_KEYS = (
+    "treemap_l1",
+    "treemap_l2",
+    "treemap_l3",
+    "treemap_l4",
+    "treemap_color_option",
+    "treemap_custom_base_date",
+    "treemap_drilldown_selector",
+    "tree_sort_by_col",
+    "tree_sort_order",
+)
+
+
+def preserve_treemap_configuration():
+    """시세 기준 변경 rerun으로 TREEMAP 분류/표시 설정이 초기화되지 않게 보존한다."""
+    st.session_state["_treemap_configuration_snapshot"] = {
+        key: st.session_state[key]
+        for key in TREEMAP_CONFIGURATION_KEYS
+        if key in st.session_state
+    }
+
+
+def restore_treemap_configuration():
+    snapshot = st.session_state.pop("_treemap_configuration_snapshot", {})
+    for key, value in snapshot.items():
+        st.session_state[key] = value
+
+
 def set_treemap_price_basis(price_basis):
     """시세 업데이트 버튼 콜백에서 위젯 생성 전에 기준 상태를 동기화한다."""
+    preserve_treemap_configuration()
     use_extended_hours = price_basis == "실시간 기준"
     st.session_state["treemap_price_basis"] = price_basis
     st.session_state["_treemap_price_basis_previous"] = price_basis
     st.session_state["analysis_extended_hours_enabled"] = use_extended_hours
     st.session_state["treemap_live_tracking"] = use_extended_hours
+    restore_treemap_configuration()
 
 
 def sync_treemap_price_basis():
     """트리맵 위의 기준 선택 위젯과 시세 조회 설정을 동기화한다."""
+    preserve_treemap_configuration()
     use_extended_hours = (
         st.session_state.get("treemap_price_basis") == "실시간 기준"
     )
@@ -757,6 +788,7 @@ def sync_treemap_price_basis():
     )
     st.session_state["analysis_extended_hours_enabled"] = use_extended_hours
     st.session_state["treemap_live_tracking"] = use_extended_hours
+    restore_treemap_configuration()
 
 
 @st.cache_data(ttl=300)
