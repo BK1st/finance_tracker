@@ -738,6 +738,27 @@ def is_korean_ticker(ticker):
     return str(ticker or "").upper().endswith((".KS", ".KQ"))
 
 
+def set_treemap_price_basis(price_basis):
+    """시세 업데이트 버튼 콜백에서 위젯 생성 전에 기준 상태를 동기화한다."""
+    use_extended_hours = price_basis == "실시간 기준"
+    st.session_state["treemap_price_basis"] = price_basis
+    st.session_state["_treemap_price_basis_previous"] = price_basis
+    st.session_state["analysis_extended_hours_enabled"] = use_extended_hours
+    st.session_state["treemap_live_tracking"] = use_extended_hours
+
+
+def sync_treemap_price_basis():
+    """트리맵 위의 기준 선택 위젯과 시세 조회 설정을 동기화한다."""
+    use_extended_hours = (
+        st.session_state.get("treemap_price_basis") == "실시간 기준"
+    )
+    st.session_state["_treemap_price_basis_previous"] = (
+        st.session_state.get("treemap_price_basis")
+    )
+    st.session_state["analysis_extended_hours_enabled"] = use_extended_hours
+    st.session_state["treemap_live_tracking"] = use_extended_hours
+
+
 @st.cache_data(ttl=300)
 def fetch_live_ticker_price(
     ticker,
@@ -1939,29 +1960,7 @@ elif menu == "일별/시점별 보유 현황 분석":
                         )
                         else "정규장 기준"
                     )
-
-                price_basis = st.radio(
-                    "트리맵 시세 기준",
-                    options=["정규장 기준", "실시간 기준"],
-                    horizontal=True,
-                    key="treemap_price_basis",
-                    disabled=historical_price_selected,
-                    help=(
-                        "정규장은 최신 정규장 시세를 사용하고, "
-                        "실시간 기준은 프리·애프터 시장 시세를 우선 반영합니다."
-                    ),
-                )
-                previous_price_basis = st.session_state.get(
-                    "_treemap_price_basis_previous"
-                )
-                if previous_price_basis != price_basis:
-                    st.session_state["treemap_live_tracking"] = (
-                        price_basis == "실시간 기준"
-                    )
-                    st.session_state["analysis_extended_hours_enabled"] = (
-                        price_basis == "실시간 기준"
-                    )
-                st.session_state["_treemap_price_basis_previous"] = price_basis
+                price_basis = st.session_state["treemap_price_basis"]
 
                 use_historical_price = st.checkbox(
                     "🗓️ 특정 날짜 기준 과거 시세로 조회하기",
@@ -1981,15 +1980,6 @@ elif menu == "일별/시점별 보유 현황 분석":
                         "과거 시세 조회와는 함께 사용할 수 없습니다."
                     ),
                 )
-                if use_historical_price:
-                    basis_status = "과거 시세 기준"
-                else:
-                    basis_status = (
-                        "실시간 기준 (프리·애프터 우선)"
-                        if price_basis == "실시간 기준"
-                        else "정규장 기준"
-                    )
-                st.caption(f"현재 트리맵 시세 기준: **{basis_status}**")
                 if live_tracking and not use_historical_price:
                     live_refresh_count = st_autorefresh(
                         interval=300_000,
@@ -2025,12 +2015,16 @@ elif menu == "일별/시점별 보유 현황 분석":
                     "⚡ 정규장 시세 및 환율 업데이트",
                     key="analysis_snapshot_price_update",
                     disabled=not analysis_snapshot_pairs,
+                    on_click=set_treemap_price_basis,
+                    args=("정규장 기준",),
                 )
             with extended_update_col:
                 extended_update_clicked = st.button(
                     "🌙 실시간 시세 업데이트 (프리·애프터 포함)",
                     key="analysis_snapshot_extended_price_update",
                     disabled=not analysis_snapshot_pairs,
+                    on_click=set_treemap_price_basis,
+                    args=("실시간 기준",),
                     help=(
                         "미국 종목은 현재 시장 상태가 프리마켓/애프터마켓일 때 "
                         "Yahoo Finance가 제공하는 해당 시간외 호가를 우선 반영합니다. "
@@ -2045,20 +2039,9 @@ elif menu == "일별/시점별 보유 현황 분석":
 
             if regular_update_clicked or extended_update_clicked:
                 include_extended_hours = extended_update_clicked
-                selected_price_basis = (
-                    "실시간 기준"
-                    if include_extended_hours else "정규장 기준"
-                )
-                st.session_state["treemap_price_basis"] = selected_price_basis
-                st.session_state["_treemap_price_basis_previous"] = (
-                    selected_price_basis
-                )
                 st.session_state[
                     "analysis_extended_hours_enabled"
                 ] = include_extended_hours
-                st.session_state["treemap_live_tracking"] = (
-                    include_extended_hours
-                )
                 update_mode = (
                     "프리·애프터 호가 우선"
                     if include_extended_hours else "정규장"
@@ -2878,6 +2861,29 @@ elif menu == "일별/시점별 보유 현황 분석":
                 title="",
                 margin=dict(t=10, l=10, r=10, b=10),
             )
+
+            basis_col, status_col = st.columns([2, 3])
+            with basis_col:
+                st.radio(
+                    "트리맵 시세 기준",
+                    options=["정규장 기준", "실시간 기준"],
+                    horizontal=True,
+                    key="treemap_price_basis",
+                    disabled=use_historical_price,
+                    on_change=sync_treemap_price_basis,
+                    help=(
+                        "정규장은 최신 정규장 시세를 사용하고, "
+                        "실시간 기준은 프리·애프터 시장 시세를 우선 반영합니다."
+                    ),
+                )
+            with status_col:
+                if use_historical_price:
+                    basis_status = "과거 시세 기준"
+                elif st.session_state.get("treemap_price_basis") == "실시간 기준":
+                    basis_status = "실시간 기준 (프리·애프터 우선)"
+                else:
+                    basis_status = "정규장 기준"
+                st.caption(f"현재 트리맵 시세 기준: **{basis_status}**")
 
             st.caption(
                 "타일 클릭 시 해당 범위가 100% 기준으로 다시 계산됩니다. "
