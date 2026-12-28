@@ -1075,19 +1075,19 @@ def trim_item_history_after_last_holding(df):
   ].drop(columns=['_item_date', '_last_held_date'])
 
 
-def order_item_groups_by_current_value(latest_df, all_groups):
+def order_groups_by_current_value(latest_df, group_column, all_groups):
   quantity_column = (
       '_holding_quantity'
       if '_holding_quantity' in latest_df.columns
       else '총평가금액'
   )
-  current_quantities = latest_df.groupby('item_name')[
+  current_quantities = latest_df.groupby(group_column)[
       quantity_column
   ].sum(min_count=1).fillna(0)
   current_item_groups = set(
       current_quantities[current_quantities > 0].index
   )
-  current_values = latest_df.groupby('item_name')[
+  current_values = latest_df.groupby(group_column)[
       '총평가금액'
   ].sum(min_count=1).fillna(0)
   available_groups = set(all_groups)
@@ -1109,6 +1109,13 @@ def order_item_groups_by_current_value(latest_df, all_groups):
       key=str,
   )
   return active_groups + inactive_groups, current_item_groups
+
+
+def format_holding_group_label(group, group_column, current_groups):
+  if group_column != 'item_name':
+    return str(group)
+  status = '현재 보유' if group in current_groups else '미보유'
+  return f'[{status}] {group}'
 
 
 TREND_FREQUENCY_OPTIONS = [
@@ -4496,8 +4503,8 @@ if menu in (
         all_groups = grp_agg_def[group_col].unique()
         if group_col == 'item_name':
           groups, current_item_groups = (
-              order_item_groups_by_current_value(
-                  latest_df, all_groups
+              order_groups_by_current_value(
+                  latest_df, group_col, all_groups
               )
           )
           st.caption(
@@ -4517,14 +4524,9 @@ if menu in (
           ]
 
         def get_chart_group_label(group):
-          if group_col != 'item_name':
-            return str(group)
-          status = (
-              '현재 보유'
-              if group in current_item_groups
-              else '미보유'
+          return format_holding_group_label(
+              group, group_col, current_item_groups
           )
-          return f'[{status}] {group}'
 
         show_group_drawdown = group_col in ['account_num', 'account_type']
         st.markdown(f'### 📋 [{prefix}] 항목별 최종 핵심지표 요약 표')
@@ -5344,7 +5346,16 @@ if menu in (
               date_order = sorted(sub_agg['Chart_Date'].unique().tolist())
 
               fig_sub_stack = go.Figure()
-              cat_list = sub_agg[target_col].unique().tolist()
+              latest_sub_raw = sub_raw[
+                  sub_raw['Date'] == sub_raw['Date'].max()
+              ]
+              cat_list, current_sub_groups = (
+                  order_groups_by_current_value(
+                      latest_sub_raw,
+                      target_col,
+                      sub_agg[target_col].unique().tolist(),
+                  )
+              )
               
               if chart_type_opt == '누적 세로 막대':
                 for cat in cat_list:
@@ -5353,7 +5364,9 @@ if menu in (
                       go.Bar(
                           x=c_df['Chart_Date'],
                           y=c_df['총평가금액'],
-                          name=str(cat),
+                          name=format_holding_group_label(
+                              cat, target_col, current_sub_groups
+                          ),
                           hovertemplate='%{y:,.0f} 원'
                       )
                   )
@@ -5365,7 +5378,9 @@ if menu in (
                       go.Scatter(
                           x=c_df['Chart_Date'],
                           y=c_df['총평가금액'],
-                          name=str(cat),
+                          name=format_holding_group_label(
+                              cat, target_col, current_sub_groups
+                          ),
                           mode='lines+markers',
                           hovertemplate='%{y:,.0f} 원'
                       )
@@ -6218,7 +6233,12 @@ if menu in (
         date_order = sorted(total_agg['Chart_Date'].unique().tolist())
 
         fig_total_stack = go.Figure()
-        cat_list = total_agg[target_col].unique().tolist()
+        latest_total_df = raw_df[raw_df['Date'] == raw_df['Date'].max()]
+        cat_list, current_total_groups = order_groups_by_current_value(
+            latest_total_df,
+            target_col,
+            total_agg[target_col].unique().tolist(),
+        )
         
         if total_chart_type_opt == '누적 세로 막대':
           for cat in cat_list:
@@ -6227,7 +6247,9 @@ if menu in (
                 go.Bar(
                     x=c_df['Chart_Date'],
                     y=c_df['총평가금액'],
-                    name=str(cat),
+                    name=format_holding_group_label(
+                        cat, target_col, current_total_groups
+                    ),
                     hovertemplate='%{y:,.0f} 원'
                 )
             )
@@ -6239,7 +6261,9 @@ if menu in (
                 go.Scatter(
                     x=c_df['Chart_Date'],
                     y=c_df['총평가금액'],
-                    name=str(cat),
+                    name=format_holding_group_label(
+                        cat, target_col, current_total_groups
+                    ),
                     mode='lines+markers',
                     hovertemplate='%{y:,.0f} 원'
                 )
@@ -6533,6 +6557,26 @@ if menu in (
                   .reset_index()
                   .dropna(subset=['Date'])
               )
+              chart_groups = chart_data[
+                  dimension_column
+              ].dropna().unique().tolist()
+              latest_filtered_df = filtered_analysis_df[
+                  filtered_analysis_df['Date']
+                  == filtered_analysis_df['Date'].max()
+              ]
+              ordered_chart_groups, current_chart_groups = (
+                  order_groups_by_current_value(
+                      latest_filtered_df,
+                      dimension_column,
+                      chart_groups,
+                  )
+              )
+              selected_item_set = set(selected_items)
+              chart_items_in_legend_order = [
+                  group
+                  for group in ordered_chart_groups
+                  if group in selected_item_set
+              ]
               if chart_type == '누적 세로 막대':
                 chart_max_value = chart_data.groupby('Date')[
                     '총평가금액'
@@ -6544,7 +6588,7 @@ if menu in (
 
               date_order = sorted(chart_data['Date'].unique().tolist())
               figure = go.Figure()
-              for group in selected_items:
+              for group in chart_items_in_legend_order:
                 group_data = chart_data[
                     chart_data[dimension_column] == group
                 ]
@@ -6558,7 +6602,9 @@ if menu in (
                   figure.add_trace(go.Bar(
                       x=group_data['Date'],
                       y=group_data['총평가금액'],
-                      name=str(group),
+                      name=format_holding_group_label(
+                          group, dimension_column, current_chart_groups
+                      ),
                       marker_color=trace_color,
                       hovertemplate=(
                           '₩%{y:,.0f}<extra>%{fullData.name}</extra>'
@@ -6568,7 +6614,9 @@ if menu in (
                   figure.add_trace(go.Scatter(
                       x=group_data['Date'],
                       y=group_data['총평가금액'],
-                      name=str(group),
+                      name=format_holding_group_label(
+                          group, dimension_column, current_chart_groups
+                      ),
                       mode='lines+markers',
                       marker_color=trace_color,
                       line_color=trace_color,
@@ -6625,6 +6673,7 @@ if menu in (
                   filtered_analysis_df,
                   dimension_column,
                   selected_items,
+                  chart_items_in_legend_order,
                   selection_token,
               ))
           if unify_chart_y_axis and chart_figures:
@@ -6642,6 +6691,7 @@ if menu in (
               filtered_analysis_df,
               dimension_column,
               selected_items,
+              chart_items_in_legend_order,
               selection_token,
           ) in chart_figures:
             with chart_container:
@@ -6673,8 +6723,8 @@ if menu in (
                   curve_number = int(point.get('curve_number'))
                 except (TypeError, ValueError):
                   continue
-                if 0 <= curve_number < len(selected_items):
-                  selected_parent = selected_items[curve_number]
+                if 0 <= curve_number < len(chart_items_in_legend_order):
+                  selected_parent = chart_items_in_legend_order[curve_number]
                   break
               if selected_parent is None:
                 st.caption(
@@ -6757,6 +6807,16 @@ if menu in (
               )
               if child_data.empty:
                 continue
+              latest_child_source = child_source[
+                  child_source['Date'] == child_source['Date'].max()
+              ]
+              child_options, current_child_groups = (
+                  order_groups_by_current_value(
+                      latest_child_source,
+                      child_column,
+                      child_options,
+                  )
+              )
 
               parent_heading = (
                   str(selected_parents[0])
@@ -6821,7 +6881,11 @@ if menu in (
                   child_figure.add_trace(go.Bar(
                       x=child_group['Date'],
                       y=child_group['총평가금액'],
-                      name=str(child_item),
+                      name=format_holding_group_label(
+                          child_item,
+                          child_column,
+                          current_child_groups,
+                      ),
                       marker_color=child_color,
                       hovertemplate=(
                           '₩%{y:,.0f}<extra>%{fullData.name}</extra>'
@@ -6831,7 +6895,11 @@ if menu in (
                   child_figure.add_trace(go.Scatter(
                       x=child_group['Date'],
                       y=child_group['총평가금액'],
-                      name=str(child_item),
+                      name=format_holding_group_label(
+                          child_item,
+                          child_column,
+                          current_child_groups,
+                      ),
                       mode='lines+markers',
                       marker_color=child_color,
                       line_color=child_color,
