@@ -1036,6 +1036,81 @@ def build_legend_config(mode_str):
     return dict(), False, dict(t=120, b=50, l=10, r=20)
 
 
+def trim_item_history_after_last_holding(df):
+  if df.empty:
+    return df.copy()
+
+  quantity_column = (
+      '_holding_quantity'
+      if '_holding_quantity' in df.columns
+      else '총평가금액'
+  )
+  dated_df = df.copy()
+  dated_df['_item_date'] = pd.to_datetime(
+      dated_df['Date'], errors='coerce'
+  )
+  held_rows = dated_df[
+      pd.to_numeric(
+          dated_df[quantity_column], errors='coerce'
+      ).fillna(0) > 0
+  ]
+  last_held_dates = (
+      held_rows.groupby(
+          ['account_num', 'item_name'], dropna=False
+      )['_item_date']
+      .max()
+      .rename('_last_held_date')
+      .reset_index()
+  )
+  if last_held_dates.empty:
+    return df.iloc[0:0].copy()
+
+  dated_df = dated_df.merge(
+      last_held_dates,
+      on=['account_num', 'item_name'],
+      how='inner',
+  )
+  return dated_df[
+      dated_df['_item_date'] <= dated_df['_last_held_date']
+  ].drop(columns=['_item_date', '_last_held_date'])
+
+
+def order_item_groups_by_current_value(latest_df, all_groups):
+  quantity_column = (
+      '_holding_quantity'
+      if '_holding_quantity' in latest_df.columns
+      else '총평가금액'
+  )
+  current_quantities = latest_df.groupby('item_name')[
+      quantity_column
+  ].sum(min_count=1).fillna(0)
+  current_item_groups = set(
+      current_quantities[current_quantities > 0].index
+  )
+  current_values = latest_df.groupby('item_name')[
+      '총평가금액'
+  ].sum(min_count=1).fillna(0)
+  available_groups = set(all_groups)
+  active_groups = sorted(
+      (
+          group for group in current_item_groups
+          if group in available_groups
+      ),
+      key=lambda group: (
+          -float(current_values.get(group, 0)),
+          str(group),
+      ),
+  )
+  inactive_groups = sorted(
+      (
+          group for group in all_groups
+          if group not in current_item_groups
+      ),
+      key=str,
+  )
+  return active_groups + inactive_groups, current_item_groups
+
+
 TREND_FREQUENCY_OPTIONS = [
     '일간 (매일)',
     '일간 (주말 제외)',
@@ -3653,6 +3728,7 @@ if menu in (
                 'category4': cat4,
                 'item_name': item_name,
                 'whose': whose_val,
+                '_holding_quantity': qty,
                 '원금': item_principal,
                 '평가손익': cum_pl,
                 '총평가금액': item_eval,
@@ -3961,6 +4037,9 @@ if menu in (
 
           if group_col in ['item_name', 'category4']:
             df_curr = df_curr[~df_curr['item_name'].str.contains('현금', na=False)]
+
+          if group_col == 'item_name':
+            df_curr = trim_item_history_after_last_holding(df_curr)
 
           if group_col == 'item_name':
             grp_agg = (
@@ -4414,14 +4493,38 @@ if menu in (
 
         latest_date = raw_df['Date'].max()
         latest_df = raw_df[raw_df['Date'] == latest_date]
-        group_order = (
-            latest_df.groupby(group_col)['총평가금액']
-            .sum()
-            .sort_values(ascending=False)
-            .index.tolist()
-        )
         all_groups = grp_agg_def[group_col].unique()
-        groups = group_order + [g for g in all_groups if g not in group_order]
+        if group_col == 'item_name':
+          groups, current_item_groups = (
+              order_item_groups_by_current_value(
+                  latest_df, all_groups
+              )
+          )
+          st.caption(
+              '보유항목별 범례는 현재 보유 항목을 평가금액 순으로 표시하고, '
+              '[미보유] 항목은 별도 구분합니다. 미보유 항목의 수익률은 '
+              '마지막 보유일까지 표시합니다.'
+          )
+        else:
+          group_order = (
+              latest_df.groupby(group_col)['총평가금액']
+              .sum()
+              .sort_values(ascending=False)
+              .index.tolist()
+          )
+          groups = group_order + [
+              group for group in all_groups if group not in group_order
+          ]
+
+        def get_chart_group_label(group):
+          if group_col != 'item_name':
+            return str(group)
+          status = (
+              '현재 보유'
+              if group in current_item_groups
+              else '미보유'
+          )
+          return f'[{status}] {group}'
 
         show_group_drawdown = group_col in ['account_num', 'account_type']
         st.markdown(f'### 📋 [{prefix}] 항목별 최종 핵심지표 요약 표')
@@ -4803,7 +4906,7 @@ if menu in (
               go.Scatter(
                   x=sub['Chart_Date'],
                   y=sub['선택구간 누적손익'],
-                  name=f'{grp}',
+                  name=get_chart_group_label(grp),
                   mode='lines+markers',
                   meta=create_item_detail_meta(
                       group_col, grp, 'cumulative_profit', ex_g1
@@ -4850,7 +4953,7 @@ if menu in (
               go.Bar(
                   x=sub['Chart_Date'],
                   y=sub['주기별 평가손익'],
-                  name=str(grp),
+                  name=get_chart_group_label(grp),
                   meta=create_item_detail_meta(
                       group_col, grp, 'period_profit', ex_g2
                   ),
@@ -4897,7 +5000,7 @@ if menu in (
               go.Bar(
                   x=sub['Chart_Date'],
                   y=sub['주기별 수익률'],
-                  name=str(grp),
+                  name=get_chart_group_label(grp),
                   meta=create_item_detail_meta(
                       group_col, grp, 'period_return', ex_g3
                   ),
@@ -4964,7 +5067,7 @@ if menu in (
               go.Bar(
                   x=sub['Chart_Date'],
                   y=sub['선택구간 누적손익'],
-                  name=f'[손익] {grp}',
+                  name=f'[손익] {get_chart_group_label(grp)}',
                   opacity=0.7,
                   meta=create_item_detail_meta(
                       group_col, grp, 'cumulative_profit', ex_g4
@@ -4980,7 +5083,7 @@ if menu in (
               go.Scatter(
                   x=sub['Chart_Date'],
                   y=sub['선택기간 누적 수익률'],
-                  name=f'[수익률] {grp}',
+                  name=f'[수익률] {get_chart_group_label(grp)}',
                   mode='lines+markers',
                   meta=create_item_detail_meta(
                       group_col, grp, 'cumulative_return', ex_g4
