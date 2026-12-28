@@ -2009,66 +2009,6 @@ elif menu == "일별/시점별 보유 현황 분석":
                         for owner, selected_date in analysis_snapshot_pairs
                     )
                 )
-            regular_update_col, extended_update_col = st.columns(2)
-            with regular_update_col:
-                regular_update_clicked = st.button(
-                    "⚡ 정규장 시세 및 환율 업데이트",
-                    key="analysis_snapshot_price_update",
-                    disabled=not analysis_snapshot_pairs,
-                    on_click=set_treemap_price_basis,
-                    args=("정규장 기준",),
-                )
-            with extended_update_col:
-                extended_update_clicked = st.button(
-                    "🌙 실시간 시세 업데이트 (프리·애프터 포함)",
-                    key="analysis_snapshot_extended_price_update",
-                    disabled=not analysis_snapshot_pairs,
-                    on_click=set_treemap_price_basis,
-                    args=("실시간 기준",),
-                    help=(
-                        "미국 종목은 현재 시장 상태가 프리마켓/애프터마켓일 때 "
-                        "Yahoo Finance가 제공하는 해당 시간외 호가를 우선 반영합니다. "
-                        "시간외 호가가 없거나 국내 종목이면 정규장 최신 시세를 사용합니다."
-                    ),
-                )
-            st.caption(
-                "일간 등락률은 장중·프리마켓에는 직전 정규장 종가 대비, "
-                "애프터마켓에는 당일 정규장 종가 대비로 표시합니다 "
-                "(환율 변동 제외). Yahoo Finance 시세는 지연될 수 있습니다."
-            )
-
-            if regular_update_clicked or extended_update_clicked:
-                include_extended_hours = extended_update_clicked
-                st.session_state[
-                    "analysis_extended_hours_enabled"
-                ] = include_extended_hours
-                update_mode = (
-                    "프리·애프터 호가 우선"
-                    if include_extended_hours else "정규장"
-                )
-                with st.spinner(
-                    f"선택한 시점의 {update_mode} 시세와 환율을 업데이트 중..."
-                ):
-                    st.cache_data.clear()
-                    target_rate = fetch_live_exchange_rate()
-                    st.session_state.live_rate_store = target_rate
-                    update_result = update_all_prices_and_rate_batch(
-                        target_rate,
-                        analysis_snapshot_pairs,
-                        include_extended_hours=include_extended_hours,
-                    )
-                    st.session_state["_analysis_snapshot_update_notice"] = {
-                        "has_issues": bool(
-                            update_result["failed_tickers"]
-                            or update_result["skipped_tickers"]
-                        ),
-                        "message": (
-                            f"시세 기준: {update_mode}\n"
-                            f"환율: {target_rate}원\n"
-                            f"{format_price_update_summary(update_result)}"
-                        ),
-                    }
-                st.rerun()
 
             sub_dfs = []
             for w, d in owner_selected_dates.items():
@@ -2861,6 +2801,60 @@ elif menu == "일별/시점별 보유 현황 분석":
                 title="",
                 margin=dict(t=10, l=10, r=10, b=10),
             )
+
+            regular_update_col, extended_update_col = st.columns(2)
+            with regular_update_col:
+                regular_update_clicked = st.button(
+                    "⚡ 정규장 시세 및 환율 업데이트",
+                    key="analysis_snapshot_price_update",
+                    disabled=not analysis_snapshot_pairs,
+                    on_click=set_treemap_price_basis,
+                    args=("정규장 기준",),
+                )
+            with extended_update_col:
+                extended_update_clicked = st.button(
+                    "🌙 실시간 시세 업데이트 (프리·애프터 포함)",
+                    key="analysis_snapshot_extended_price_update",
+                    disabled=not analysis_snapshot_pairs,
+                    on_click=set_treemap_price_basis,
+                    args=("실시간 기준",),
+                    help=(
+                        "미국 종목은 현재 시장 상태가 프리마켓/애프터마켓일 때 "
+                        "Yahoo Finance가 제공하는 해당 시간외 호가를 우선 반영합니다. "
+                        "시간외 호가가 없거나 국내 종목이면 정규장 최신 시세를 사용합니다."
+                    ),
+                )
+
+            if regular_update_clicked or extended_update_clicked:
+                include_extended_hours = extended_update_clicked
+                st.session_state["analysis_extended_hours_enabled"] = include_extended_hours
+                update_mode = (
+                    "프리·애프터 호가 우선"
+                    if include_extended_hours else "정규장"
+                )
+                with st.spinner(
+                    f"선택한 시점의 {update_mode} 시세와 환율을 업데이트 중..."
+                ):
+                    st.cache_data.clear()
+                    target_rate = fetch_live_exchange_rate()
+                    st.session_state.live_rate_store = target_rate
+                    update_result = update_all_prices_and_rate_batch(
+                        target_rate,
+                        analysis_snapshot_pairs,
+                        include_extended_hours=include_extended_hours,
+                    )
+                    st.session_state["_analysis_snapshot_update_notice"] = {
+                        "has_issues": bool(
+                            update_result["failed_tickers"]
+                            or update_result["skipped_tickers"]
+                        ),
+                        "message": (
+                            f"시세 기준: {update_mode}\n"
+                            f"환율: {target_rate}원\n"
+                            f"{format_price_update_summary(update_result)}"
+                        ),
+                    }
+                st.rerun()
 
             basis_col, status_col = st.columns([2, 3])
             with basis_col:
