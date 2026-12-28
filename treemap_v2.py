@@ -738,18 +738,9 @@ def is_korean_ticker(ticker):
     return str(ticker or "").upper().endswith((".KS", ".KQ"))
 
 
-def regular_only_for_ticker(ticker):
-    setting_key = (
-        "regular_market_only_kr"
-        if is_korean_ticker(ticker)
-        else "regular_market_only_us"
-    )
-    return st.session_state.get(setting_key, False)
-
-
 @st.cache_data(ttl=300)
-def fetch_live_ticker_price(ticker, regular_only=False, refresh_key=None):
-    """단일 티커의 최신 시세 가져오기 (regular_only=False 시 프리/애프터마켓 최신가 정확 추적)"""
+def fetch_live_ticker_price(ticker, refresh_key=None):
+    """단일 티커의 최신 정규장 시세를 가져온다."""
     if not ticker:
         return None
     try:
@@ -757,32 +748,9 @@ def fetch_live_ticker_price(ticker, regular_only=False, refresh_key=None):
         tk = yf.Ticker(t_str)
 
         if t_str.endswith(".KS") or t_str.endswith(".KQ"):
-            if regular_only:
-                hist = tk.history(period="5d", interval="1d", prepost=False)
-                if not hist.empty and not pd.isna(hist["Close"].iloc[-1]):
-                    return round(float(hist["Close"].iloc[-1]), 2)
-                return None
-            fast_info = tk.fast_info
-            for key in ["lastPrice", "regularMarketPrice", "previousClose"]:
-                val = fast_info.get(key)
-                if val is not None and not pd.isna(val) and float(val) > 0:
-                    return round(float(val), 2)
-            hist = tk.history(period="1d")
+            hist = tk.history(period="5d", interval="1d", prepost=False)
             if not hist.empty and not pd.isna(hist["Close"].iloc[-1]):
                 return round(float(hist["Close"].iloc[-1]), 2)
-            return None
-
-        if regular_only:
-            fast_info = tk.fast_info
-            reg_price = fast_info.get("regularMarketPrice")
-            info = {}
-            try:
-                info = tk.info or {}
-            except Exception:
-                pass
-            reg_price = reg_price or info.get("regularMarketPrice")
-            if reg_price and not pd.isna(reg_price) and float(reg_price) > 0:
-                return round(float(reg_price), 2)
             return None
 
         fast_info = tk.fast_info
@@ -792,35 +760,19 @@ def fetch_live_ticker_price(ticker, regular_only=False, refresh_key=None):
         except Exception:
             pass
 
-        pre_price = fast_info.get("preMarketPrice") or info.get("preMarketPrice")
-        post_price = fast_info.get("postMarketPrice") or info.get("postMarketPrice")
-        reg_price = fast_info.get("regularMarketPrice") or fast_info.get("lastPrice") or info.get("currentPrice") or info.get("regularMarketPrice")
-        market_state = str(info.get("marketState", "")).upper()
-
-        if market_state in ["PRE", "PREPRE"] and pre_price and not pd.isna(pre_price) and float(pre_price) > 0:
-            return round(float(pre_price), 2)
-
-        if market_state in ["POST", "POSTPOST", "CLOSED"] and post_price and not pd.isna(post_price) and float(post_price) > 0:
-            return round(float(post_price), 2)
-
-        if market_state == "REGULAR" and reg_price and not pd.isna(reg_price) and float(reg_price) > 0:
+        reg_price = (
+            fast_info.get("regularMarketPrice")
+            or info.get("regularMarketPrice")
+        )
+        if reg_price is not None and not pd.isna(reg_price) and float(reg_price) > 0:
             return round(float(reg_price), 2)
 
         try:
-            hist_1m = tk.history(period="1d", interval="1m", prepost=True)
-            if not hist_1m.empty and not pd.isna(hist_1m["Close"].iloc[-1]):
-                return round(float(hist_1m["Close"].iloc[-1]), 2)
+            hist = tk.history(period="5d", interval="1d", prepost=False)
+            if not hist.empty and not pd.isna(hist["Close"].iloc[-1]):
+                return round(float(hist["Close"].iloc[-1]), 2)
         except Exception:
             pass
-
-        fallback_prices = (
-            [post_price, reg_price]
-            if market_state == "CLOSED"
-            else []
-        )
-        for p in fallback_prices:
-            if p is not None and not pd.isna(p) and float(p) > 0:
-                return round(float(p), 2)
 
     except Exception:
         pass
@@ -832,7 +784,6 @@ def fetch_batch_market_data(
     ticker_tuple,
     start_date_str,
     end_date_str,
-    us_regular_only=False,
     refresh_key=None,
 ):
     """배치 시세를 캐싱하고, 갱신 키가 바뀌거나 캐시를 비울 때만 다시 조회."""
@@ -849,7 +800,7 @@ def fetch_batch_market_data(
             group_by="ticker",
             auto_adjust=True,
             progress=False,
-            prepost=not us_regular_only,
+            prepost=False,
         )
         return data
     except Exception:
@@ -888,28 +839,15 @@ def get_price_from_batch_data(
     market_data,
     ticker,
     target_date_str=None,
-    regular_only=None,
     refresh_key=None,
     require_live=False,
 ):
     """배치 수집된 데이터프레임에서 종가를 찾고, 필요 시 개별 실시간 시세로 fallback"""
     if not ticker:
         return None
-    if regular_only is None:
-        regular_only = regular_only_for_ticker(ticker)
 
     if require_live:
-        live_p = fetch_live_ticker_price(
-            ticker, regular_only=regular_only, refresh_key=refresh_key
-        )
-        return live_p
-
-    if not regular_only and not target_date_str:
-        live_p = fetch_live_ticker_price(
-            ticker, regular_only=False, refresh_key=refresh_key
-        )
-        if live_p is not None:
-            return live_p
+        return fetch_live_ticker_price(ticker, refresh_key=refresh_key)
 
     series = _extract_ticker_series(market_data, ticker)
     if series is not None and not series.empty:
@@ -921,9 +859,7 @@ def get_price_from_batch_data(
         else:
             return round(float(series.iloc[-1]), 2)
 
-    return fetch_live_ticker_price(
-        ticker, regular_only=regular_only, refresh_key=refresh_key
-    )
+    return fetch_live_ticker_price(ticker, refresh_key=refresh_key)
 
 
 def _get_last_trading_day_before(m_data, ticker, target_date_dt):
@@ -945,12 +881,9 @@ def _get_daily_prices(
     m_data,
     ticker,
     current_db_price=None,
-    regular_only=None,
     allow_live=True,
 ):
     """일간 등락률 계산을 위해 (최종 종가/평가시세, 전일 종가)를 산출."""
-    if regular_only is None:
-        regular_only = regular_only_for_ticker(ticker)
     series = _extract_ticker_series(m_data, ticker)
     latest_close = None
     prev_close = None
@@ -962,30 +895,6 @@ def _get_daily_prices(
         elif len(series) == 1:
             latest_close = float(series.iloc[-1])
 
-    if allow_live and not regular_only and not is_korean_ticker(ticker):
-        try:
-            tk = yf.Ticker(ticker)
-            fi = tk.fast_info
-            info = tk.info or {}
-            market_state = str(info.get("marketState", "")).upper()
-            if market_state in ["POST", "POSTPOST", "CLOSED"]:
-                post_price = fi.get("postMarketPrice") or info.get("postMarketPrice")
-                regular_price = (
-                    fi.get("regularMarketPrice")
-                    or info.get("regularMarketPrice")
-                )
-                if (
-                    post_price is not None
-                    and not pd.isna(post_price)
-                    and float(post_price) > 0
-                    and regular_price is not None
-                    and not pd.isna(regular_price)
-                    and float(regular_price) > 0
-                ):
-                    return float(post_price), float(regular_price)
-        except Exception:
-            pass
-
     if allow_live and (
         is_korean_ticker(ticker) or latest_close is None or prev_close is None
     ):
@@ -993,8 +902,12 @@ def _get_daily_prices(
             tk = yf.Ticker(ticker)
             fi = tk.fast_info
             if latest_close is None:
-                latest_close = fi.get("regularMarketPrice") or fi.get("lastPrice")
-                if (latest_close is None or latest_close <= 0) and current_db_price and current_db_price > 0:
+                latest_close = fi.get("regularMarketPrice")
+                if (
+                    (latest_close is None or latest_close <= 0)
+                    and current_db_price
+                    and current_db_price > 0
+                ):
                     latest_close = float(current_db_price)
 
             if is_korean_ticker(ticker):
@@ -1018,30 +931,21 @@ def _get_daily_prices(
         except Exception:
             pass
 
-    if regular_only:
-        eval_p = (
-            current_db_price
-            if not allow_live and current_db_price and current_db_price > 0
-            else latest_close
-            if latest_close is not None and latest_close > 0
-            else current_db_price
-        )
-        base_p = prev_close
+    live_p = fetch_live_ticker_price(ticker) if allow_live else None
+    if live_p is not None:
+        eval_p = live_p
+    elif current_db_price and current_db_price > 0:
+        eval_p = current_db_price
     else:
-        live_p = (
-            fetch_live_ticker_price(ticker, regular_only=False)
-            if allow_live
-            else None
+        eval_p = latest_close
+    if latest_close is not None and prev_close is not None and prev_close > 0:
+        base_p = (
+            prev_close
+            if eval_p is not None and abs(eval_p - latest_close) < 1e-4
+            else latest_close
         )
-        eval_p = live_p if (live_p is not None) else (current_db_price if (current_db_price and current_db_price > 0) else latest_close)
-        
-        if latest_close is not None and prev_close is not None and prev_close > 0:
-            if eval_p is not None and abs(eval_p - latest_close) < 1e-4:
-                base_p = prev_close
-            else:
-                base_p = latest_close
-        else:
-            base_p = prev_close
+    else:
+        base_p = prev_close
 
     return eval_p, base_p
 
@@ -1153,20 +1057,24 @@ def update_all_prices_and_rate_batch(curr_rate, owner_date_pairs=None):
             valid_tickers,
             start_date_str,
             end_date_str,
-            us_regular_only=st.session_state.get("regular_market_only_us", False),
         )
 
         price_cache = {}
         skipped_tickers = []
         for f_ticker in valid_tickers:
-            ticker_regular_only = regular_only_for_ticker(f_ticker)
             is_kr = is_korean_ticker(f_ticker)
             if not is_kr:
-                live_p = fetch_live_ticker_price(f_ticker, regular_only=ticker_regular_only)
+                live_p = fetch_live_ticker_price(f_ticker)
                 price_cache[f_ticker] = live_p
             else:
-                batch_p = get_price_from_batch_data(market_data, f_ticker, today.strftime("%Y-%m-%d"), regular_only=ticker_regular_only)
-                price_cache[f_ticker] = batch_p if batch_p is not None else fetch_live_ticker_price(f_ticker, regular_only=ticker_regular_only)
+                batch_p = get_price_from_batch_data(
+                    market_data, f_ticker, today.strftime("%Y-%m-%d")
+                )
+                price_cache[f_ticker] = (
+                    batch_p
+                    if batch_p is not None
+                    else fetch_live_ticker_price(f_ticker)
+                )
 
         cursor = conn.cursor()
         updated_count = 0
@@ -1247,19 +1155,7 @@ current_rate = st.sidebar.number_input(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.header("⚙️ 시세 옵션")
-st.sidebar.checkbox(
-    "미국장: 정규장만 반영 (Pre/Post-market 제외)",
-    value=False,
-    key="regular_market_only_us",
-    help="미국 종목의 프리마켓 및 애프터마켓 시세를 제외하고 정규장 시세를 사용합니다.",
-)
-st.sidebar.checkbox(
-    "한국장: 정규장만 반영",
-    value=False,
-    key="regular_market_only_kr",
-    help="한국 종목의 장중 최신 시세 대신 최근 정규장 일봉 종가를 사용합니다.",
-)
+st.sidebar.caption("모든 종목 시세는 정규장 기준으로 조회합니다.")
 
 if st.sidebar.button("🧹 시세 캐시 비우기"):
     st.cache_data.clear()
@@ -1361,8 +1257,6 @@ def restore_treemap_preferences_on_menu_change():
             "treemap_sel_whose": "whose",
             "treemap_use_hist": "use_historical_price",
             "treemap_live_tracking": "live_tracking",
-            "regular_market_only_us": "regular_market_only_us",
-            "regular_market_only_kr": "regular_market_only_kr",
             "treemap_hist_date": "target_eval_date",
             "treemap_l1": "l1",
             "treemap_l2": "l2",
@@ -1644,10 +1538,7 @@ if menu == "자산 입력 및 관리":
                 final_rate = ex_rate if is_usd else 1.0
                 if current_price == 0.0 and ticker:
                     f_ticker = normalize_ticker(ticker, curr_code)
-                    fetched = fetch_live_ticker_price(
-                        f_ticker,
-                        regular_only=regular_only_for_ticker(f_ticker),
-                    )
+                    fetched = fetch_live_ticker_price(f_ticker)
                     if fetched:
                         current_price = fetched
 
@@ -1914,6 +1805,15 @@ elif menu == "일별/시점별 보유 현황 분석":
                 )
 
     st.header("🔍 시점별 자산 보유 현황")
+    update_notice = st.session_state.pop(
+        "_analysis_snapshot_update_notice", None
+    )
+    if update_notice:
+        show_notice = (
+            st.warning if update_notice["has_issues"] else st.success
+        )
+        show_notice(update_notice["message"])
+
     conn = get_connection()
     try:
         df = pd.read_sql("SELECT * FROM portfolio", conn)
@@ -2015,6 +1915,42 @@ elif menu == "일별/시점별 보유 현황 분석":
                 else:
                     target_eval_date = None
 
+            analysis_snapshot_pairs = [
+                (owner, selected_date)
+                for owner, selected_date in owner_selected_dates.items()
+            ]
+            if analysis_snapshot_pairs:
+                st.caption(
+                    "시세·환율 업데이트 대상: "
+                    + ", ".join(
+                        f"{owner} · {selected_date}"
+                        for owner, selected_date in analysis_snapshot_pairs
+                    )
+                )
+            if st.button(
+                "⚡ 선택 시점의 시세 및 환율 업데이트",
+                key="analysis_snapshot_price_update",
+                disabled=not analysis_snapshot_pairs,
+            ):
+                with st.spinner("선택한 시점의 정규장 시세와 환율을 업데이트 중..."):
+                    st.cache_data.clear()
+                    target_rate = fetch_live_exchange_rate()
+                    st.session_state.live_rate_store = target_rate
+                    update_result = update_all_prices_and_rate_batch(
+                        target_rate, analysis_snapshot_pairs
+                    )
+                    st.session_state["_analysis_snapshot_update_notice"] = {
+                        "has_issues": bool(
+                            update_result["failed_tickers"]
+                            or update_result["skipped_tickers"]
+                        ),
+                        "message": (
+                            f"환율: {target_rate}원\n"
+                            f"{format_price_update_summary(update_result)}"
+                        ),
+                    }
+                st.rerun()
+
             sub_dfs = []
             for w, d in owner_selected_dates.items():
                 w_sub = df[(df["whose"] == w) & (df["record_date"] == d)].copy()
@@ -2046,9 +1982,6 @@ elif menu == "일별/시점별 보유 현황 분석":
                         tickers,
                         start_dt_str,
                         end_dt_str,
-                        us_regular_only=st.session_state.get(
-                            "regular_market_only_us", False
-                        ),
                     )
 
                     hist_price_map = {}
@@ -2073,9 +2006,6 @@ elif menu == "일별/시점별 보유 현황 분석":
                     tickers,
                     start_dt_str,
                     end_dt_str,
-                    us_regular_only=st.session_state.get(
-                        "regular_market_only_us", False
-                    ),
                     refresh_key=live_refresh_count,
                 )
                 live_price_map = {}
@@ -2330,9 +2260,6 @@ elif menu == "일별/시점별 보유 현황 분석":
                         tickers,
                         start_fetch_dt,
                         end_fetch_dt,
-                        us_regular_only=st.session_state.get(
-                            "regular_market_only_us", False
-                        ),
                     )
 
                     ticker_base_prices = {}
@@ -2360,13 +2287,9 @@ elif menu == "일별/시점별 보유 현황 분석":
                                 ticker_base_prices[tk] = _get_last_trading_day_before(m_data, tk, target_base_dt)
                                 if not live_tracking:
                                     ticker_eval_prices[tk] = stored_prices.get(tk)
-                                elif regular_only_for_ticker(tk):
-                                    s = _extract_ticker_series(m_data, tk)
-                                    ticker_eval_prices[tk] = float(s.iloc[-1]) if (s is not None and not s.empty) else None
                                 else:
-                                    ticker_eval_prices[tk] = fetch_live_ticker_price(
-                                        tk,
-                                        regular_only=regular_only_for_ticker(tk),
+                                    ticker_eval_prices[tk] = (
+                                        fetch_live_ticker_price(tk)
                                     )
 
                     for idx, row in sub_df.iterrows():
@@ -2856,12 +2779,6 @@ elif menu == "일별/시점별 보유 현황 분석":
                     },
                     "use_historical_price": use_historical_price,
                     "live_tracking": live_tracking,
-                    "regular_market_only_us": st.session_state.get(
-                        "regular_market_only_us", False
-                    ),
-                    "regular_market_only_kr": st.session_state.get(
-                        "regular_market_only_kr", False
-                    ),
                     "target_eval_date": target_eval_date,
                     "l1": l1,
                     "l2": l2,
