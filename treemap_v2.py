@@ -65,7 +65,7 @@ TREEMAP_CAT_OPTIONS = {
 }
 TREEMAP_COLOR_OPTIONS = [
     "총 누적 수익률 (%)",
-    "1) 일간 : 전일 종가 대비 현재 최신 가격 등락률",
+    "1) 일간 : 장중·프리마켓은 직전 정규장 종가 대비 / 애프터마켓은 당일 정규장 종가 대비",
     "2) 주간 : 전주 종가 대비 현재 최신 가격 등락률",
     "3) 월간 : 전월 종가 대비 현재 최신 가격 등락률",
     "4) 연간 : 전년 종가 대비 현재 최신 가격 등락률",
@@ -739,8 +739,12 @@ def is_korean_ticker(ticker):
 
 
 @st.cache_data(ttl=300)
-def fetch_live_ticker_price(ticker, refresh_key=None):
-    """단일 티커의 최신 정규장 시세를 가져온다."""
+def fetch_live_ticker_price(
+    ticker,
+    refresh_key=None,
+    include_extended_hours=False,
+):
+    """단일 티커의 최신 시세를 가져온다."""
     if not ticker:
         return None
     try:
@@ -759,6 +763,23 @@ def fetch_live_ticker_price(ticker, refresh_key=None):
             info = tk.info or {}
         except Exception:
             pass
+
+        if include_extended_hours and not is_korean_ticker(t_str):
+            market_state = str(info.get("marketState", "")).upper()
+            extended_price_key = {
+                "PRE": "preMarketPrice",
+                "PREPRE": "preMarketPrice",
+                "POST": "postMarketPrice",
+                "POSTPOST": "postMarketPrice",
+            }.get(market_state)
+            if extended_price_key:
+                extended_price = info.get(extended_price_key)
+                if (
+                    extended_price is not None
+                    and not pd.isna(extended_price)
+                    and float(extended_price) > 0
+                ):
+                    return round(float(extended_price), 2)
 
         reg_price = (
             fast_info.get("regularMarketPrice")
@@ -841,13 +862,18 @@ def get_price_from_batch_data(
     target_date_str=None,
     refresh_key=None,
     require_live=False,
+    include_extended_hours=False,
 ):
     """배치 수집된 데이터프레임에서 종가를 찾고, 필요 시 개별 실시간 시세로 fallback"""
     if not ticker:
         return None
 
     if require_live:
-        return fetch_live_ticker_price(ticker, refresh_key=refresh_key)
+        return fetch_live_ticker_price(
+            ticker,
+            refresh_key=refresh_key,
+            include_extended_hours=include_extended_hours,
+        )
 
     series = _extract_ticker_series(market_data, ticker)
     if series is not None and not series.empty:
@@ -882,6 +908,7 @@ def _get_daily_prices(
     ticker,
     current_db_price=None,
     allow_live=True,
+    include_extended_hours=False,
 ):
     """일간 등락률 계산을 위해 (최종 종가/평가시세, 전일 종가)를 산출."""
     series = _extract_ticker_series(m_data, ticker)
@@ -931,7 +958,13 @@ def _get_daily_prices(
         except Exception:
             pass
 
-    live_p = fetch_live_ticker_price(ticker) if allow_live else None
+    live_p = (
+        fetch_live_ticker_price(
+            ticker,
+            include_extended_hours=include_extended_hours,
+        )
+        if allow_live else None
+    )
     if live_p is not None:
         eval_p = live_p
     elif current_db_price and current_db_price > 0:
@@ -1009,8 +1042,12 @@ def get_selected_owner_date_pairs():
     return list(dict.fromkeys(owner_date_pairs))
 
 
-def update_all_prices_and_rate_batch(curr_rate, owner_date_pairs=None):
-    """선택한 소유주·기준일의 가격과 환율만 배치 업데이트한다."""
+def update_all_prices_and_rate_batch(
+    curr_rate,
+    owner_date_pairs=None,
+    include_extended_hours=False,
+):
+    """선택한 소유주·기준일의 가격과 환율만 업데이트한다."""
     conn = get_connection()
     try:
         query = (
@@ -1064,7 +1101,10 @@ def update_all_prices_and_rate_batch(curr_rate, owner_date_pairs=None):
         for f_ticker in valid_tickers:
             is_kr = is_korean_ticker(f_ticker)
             if not is_kr:
-                live_p = fetch_live_ticker_price(f_ticker)
+                live_p = fetch_live_ticker_price(
+                    f_ticker,
+                    include_extended_hours=include_extended_hours,
+                )
                 price_cache[f_ticker] = live_p
             else:
                 batch_p = get_price_from_batch_data(
@@ -1155,7 +1195,10 @@ current_rate = st.sidebar.number_input(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.caption("모든 종목 시세는 정규장 기준으로 조회합니다.")
+st.sidebar.caption(
+    "기본 시세는 정규장 기준입니다. 선택 시점 업데이트에서 미국 종목의 "
+    "프리·애프터 호가를 별도로 반영할 수 있습니다."
+)
 
 if st.sidebar.button("🧹 시세 캐시 비우기"):
     st.cache_data.clear()
@@ -1182,6 +1225,7 @@ if st.sidebar.button(
     disabled=not selected_snapshot_pairs,
 ):
     with st.spinner("선택한 소유주·기준 날짜의 시세를 업데이트 중..."):
+        st.session_state["analysis_extended_hours_enabled"] = False
         st.cache_data.clear()
         target_rate = fetch_live_exchange_rate()
         st.session_state.live_rate_store = target_rate
@@ -1350,6 +1394,7 @@ if menu == "자산 입력 및 관리":
         disabled=not selected_snapshot_pairs,
     ):
         with st.spinner("선택한 소유주·날짜의 시세 및 환율을 반영 중..."):
+            st.session_state["analysis_extended_hours_enabled"] = False
             st.cache_data.clear()
             if "실시간" in rate_option:
                 target_rate = fetch_live_exchange_rate()
@@ -1927,17 +1972,49 @@ elif menu == "일별/시점별 보유 현황 분석":
                         for owner, selected_date in analysis_snapshot_pairs
                     )
                 )
-            if st.button(
-                "⚡ 선택 시점의 시세 및 환율 업데이트",
-                key="analysis_snapshot_price_update",
-                disabled=not analysis_snapshot_pairs,
-            ):
-                with st.spinner("선택한 시점의 정규장 시세와 환율을 업데이트 중..."):
+            regular_update_col, extended_update_col = st.columns(2)
+            with regular_update_col:
+                regular_update_clicked = st.button(
+                    "⚡ 정규장 시세 및 환율 업데이트",
+                    key="analysis_snapshot_price_update",
+                    disabled=not analysis_snapshot_pairs,
+                )
+            with extended_update_col:
+                extended_update_clicked = st.button(
+                    "🌙 실시간 시세 업데이트 (프리·애프터 포함)",
+                    key="analysis_snapshot_extended_price_update",
+                    disabled=not analysis_snapshot_pairs,
+                    help=(
+                        "미국 종목은 현재 시장 상태가 프리마켓/애프터마켓일 때 "
+                        "Yahoo Finance가 제공하는 해당 시간외 호가를 우선 반영합니다. "
+                        "시간외 호가가 없거나 국내 종목이면 정규장 최신 시세를 사용합니다."
+                    ),
+                )
+            st.caption(
+                "일간 등락률은 장중·프리마켓에는 직전 정규장 종가 대비, "
+                "애프터마켓에는 당일 정규장 종가 대비로 표시합니다 "
+                "(환율 변동 제외). Yahoo Finance 시세는 지연될 수 있습니다."
+            )
+
+            if regular_update_clicked or extended_update_clicked:
+                include_extended_hours = extended_update_clicked
+                st.session_state[
+                    "analysis_extended_hours_enabled"
+                ] = include_extended_hours
+                update_mode = (
+                    "프리·애프터 호가 우선"
+                    if include_extended_hours else "정규장"
+                )
+                with st.spinner(
+                    f"선택한 시점의 {update_mode} 시세와 환율을 업데이트 중..."
+                ):
                     st.cache_data.clear()
                     target_rate = fetch_live_exchange_rate()
                     st.session_state.live_rate_store = target_rate
                     update_result = update_all_prices_and_rate_batch(
-                        target_rate, analysis_snapshot_pairs
+                        target_rate,
+                        analysis_snapshot_pairs,
+                        include_extended_hours=include_extended_hours,
                     )
                     st.session_state["_analysis_snapshot_update_notice"] = {
                         "has_issues": bool(
@@ -1945,6 +2022,7 @@ elif menu == "일별/시점별 보유 현황 분석":
                             or update_result["skipped_tickers"]
                         ),
                         "message": (
+                            f"시세 기준: {update_mode}\n"
                             f"환율: {target_rate}원\n"
                             f"{format_price_update_summary(update_result)}"
                         ),
@@ -2016,6 +2094,9 @@ elif menu == "일별/시점별 보유 현황 분석":
                         ticker,
                         refresh_key=live_refresh_count,
                         require_live=True,
+                        include_extended_hours=st.session_state.get(
+                            "analysis_extended_hours_enabled", False
+                        ),
                     )
                     if live_price is not None and live_price > 0:
                         live_price_map[ticker] = live_price
@@ -2280,6 +2361,10 @@ elif menu == "일별/시점별 보유 현황 분석":
                                     tk,
                                     current_db_price=stored_prices.get(tk),
                                     allow_live=live_tracking,
+                                    include_extended_hours=st.session_state.get(
+                                        "analysis_extended_hours_enabled",
+                                        False,
+                                    ),
                                 )
                                 ticker_eval_prices[tk] = eval_p
                                 ticker_base_prices[tk] = base_p
@@ -2289,7 +2374,13 @@ elif menu == "일별/시점별 보유 현황 분석":
                                     ticker_eval_prices[tk] = stored_prices.get(tk)
                                 else:
                                     ticker_eval_prices[tk] = (
-                                        fetch_live_ticker_price(tk)
+                                        fetch_live_ticker_price(
+                                            tk,
+                                            include_extended_hours=st.session_state.get(
+                                                "analysis_extended_hours_enabled",
+                                                False,
+                                            ),
+                                        )
                                     )
 
                     for idx, row in sub_df.iterrows():
