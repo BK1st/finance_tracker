@@ -4501,6 +4501,7 @@ if menu in (
         latest_date = raw_df['Date'].max()
         latest_df = raw_df[raw_df['Date'] == latest_date]
         all_groups = grp_agg_def[group_col].unique()
+        current_item_groups = set()
         if group_col == 'item_name':
           groups, current_item_groups = (
               order_groups_by_current_value(
