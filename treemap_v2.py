@@ -853,14 +853,14 @@ def fetch_live_ticker_price(
     return None
 
 
-@st.cache_data(ttl=None, max_entries=32)
+@st.cache_data(ttl=300, max_entries=32)
 def fetch_batch_market_data(
     ticker_tuple,
     start_date_str,
     end_date_str,
     refresh_key=None,
 ):
-    """배치 시세를 캐싱하고, 갱신 키가 바뀌거나 캐시를 비울 때만 다시 조회."""
+    """배치 시세를 캐싱하고, 갱신 키 변경 또는 5분 TTL 만료 때 다시 조회."""
     tickers = [t for t in ticker_tuple if t]
     if not tickers:
         return pd.DataFrame()
@@ -879,6 +879,23 @@ def fetch_batch_market_data(
         return data
     except Exception:
         return pd.DataFrame()
+
+
+@st.cache_data(ttl=300)
+def fetch_market_state(ticker, refresh_key=None):
+    """미국 종목의 현재 거래 세션 상태를 조회한다."""
+    if not ticker or is_korean_ticker(ticker):
+        return None
+    try:
+        info = yf.Ticker(ticker).info or {}
+    except Exception as exc:
+        st.warning(
+            f"{ticker} 시장 상태 조회 실패. "
+            f"일간 등락률은 전일 종가 기준으로 계산합니다: {exc}"
+        )
+        return None
+    market_state = info.get("marketState")
+    return str(market_state).strip().upper() if market_state else None
 
 
 def _extract_ticker_series(market_data, ticker):
@@ -956,14 +973,33 @@ def _get_last_trading_day_before(m_data, ticker, target_date_dt):
     return None
 
 
+def _select_daily_base_price(
+    latest_close,
+    prev_close,
+    market_state,
+    include_extended_hours,
+):
+    """애프터마켓 실시간 시세만 당일 정규장 종가를 기준가로 사용한다."""
+    if (
+        include_extended_hours
+        and market_state in {"POST", "POSTPOST"}
+        and latest_close is not None
+        and not pd.isna(latest_close)
+        and latest_close > 0
+    ):
+        return latest_close
+    return prev_close
+
+
 def _get_daily_prices(
     m_data,
     ticker,
     current_db_price=None,
     allow_live=True,
     include_extended_hours=False,
+    refresh_key=None,
 ):
-    """일간 등락률 계산을 위해 (최종 종가/평가시세, 전일 종가)를 산출."""
+    """일간 등락률 계산을 위해 평가시세와 거래 세션별 기준가를 산출."""
     series = _extract_ticker_series(m_data, ticker)
     latest_close = None
     prev_close = None
@@ -1011,9 +1047,16 @@ def _get_daily_prices(
         except Exception:
             pass
 
+    market_state = (
+        fetch_market_state(ticker, refresh_key=refresh_key)
+        if allow_live and include_extended_hours and not is_korean_ticker(ticker)
+        else None
+    )
+
     live_p = (
         fetch_live_ticker_price(
             ticker,
+            refresh_key=refresh_key,
             include_extended_hours=include_extended_hours,
         )
         if allow_live else None
@@ -1024,14 +1067,12 @@ def _get_daily_prices(
         eval_p = current_db_price
     else:
         eval_p = latest_close
-    if latest_close is not None and prev_close is not None and prev_close > 0:
-        base_p = (
-            prev_close
-            if eval_p is not None and abs(eval_p - latest_close) < 1e-4
-            else latest_close
-        )
-    else:
-        base_p = prev_close
+    base_p = _select_daily_base_price(
+        latest_close,
+        prev_close,
+        market_state,
+        include_extended_hours,
+    )
 
     return eval_p, base_p
 
@@ -2012,6 +2053,7 @@ elif menu == "일별/시점별 보유 현황 분석":
                         "과거 시세 조회와는 함께 사용할 수 없습니다."
                     ),
                 )
+                live_refresh_count = 0
                 if live_tracking and not use_historical_price:
                     live_refresh_count = st_autorefresh(
                         interval=300_000,
@@ -2354,6 +2396,7 @@ elif menu == "일별/시점별 보유 현황 분석":
                         tickers,
                         start_fetch_dt,
                         end_fetch_dt,
+                        refresh_key=live_refresh_count,
                     )
 
                     ticker_base_prices = {}
@@ -2378,6 +2421,7 @@ elif menu == "일별/시점별 보유 현황 분석":
                                         "analysis_extended_hours_enabled",
                                         False,
                                     ),
+                                    refresh_key=live_refresh_count,
                                 )
                                 ticker_eval_prices[tk] = eval_p
                                 ticker_base_prices[tk] = base_p
