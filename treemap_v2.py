@@ -817,6 +817,34 @@ def fetch_live_ticker_price(
         except Exception:
             pass
 
+        def get_today_intraday_price():
+            try:
+                intraday = tk.history(
+                    period="1d",
+                    interval="1m",
+                    prepost=True,
+                )
+                if intraday.empty or "Close" not in intraday:
+                    return None
+
+                closes = intraday["Close"].dropna()
+                if closes.empty:
+                    return None
+
+                index_timezone = getattr(intraday.index, "tz", None)
+                if index_timezone is None:
+                    return None
+
+                latest_timestamp = pd.Timestamp(closes.index[-1])
+                market_date = pd.Timestamp.now(tz=index_timezone).date()
+                if latest_timestamp.date() != market_date:
+                    return None
+
+                price = float(closes.iloc[-1])
+                return round(price, 2) if price > 0 else None
+            except Exception:
+                return None
+
         if include_extended_hours and not is_korean_ticker(t_str):
             market_state = str(info.get("marketState", "")).upper()
             extended_price_key = {
@@ -826,13 +854,21 @@ def fetch_live_ticker_price(
                 "POSTPOST": "postMarketPrice",
             }.get(market_state)
             if extended_price_key:
-                extended_price = info.get(extended_price_key)
+                extended_price = (
+                    info.get(extended_price_key)
+                    or fast_info.get(extended_price_key)
+                )
                 if (
                     extended_price is not None
                     and not pd.isna(extended_price)
                     and float(extended_price) > 0
                 ):
                     return round(float(extended_price), 2)
+                return get_today_intraday_price()
+            if not market_state:
+                return get_today_intraday_price()
+            if market_state != "REGULAR":
+                return None
 
         reg_price = (
             fast_info.get("regularMarketPrice")
@@ -840,6 +876,9 @@ def fetch_live_ticker_price(
         )
         if reg_price is not None and not pd.isna(reg_price) and float(reg_price) > 0:
             return round(float(reg_price), 2)
+
+        if include_extended_hours and not is_korean_ticker(t_str):
+            return get_today_intraday_price()
 
         try:
             hist = tk.history(period="5d", interval="1d", prepost=False)
@@ -2896,8 +2935,9 @@ elif menu == "일별/시점별 보유 현황 분석":
                     args=("실시간 기준",),
                     help=(
                         "미국 종목은 현재 시장 상태가 프리마켓/애프터마켓일 때 "
-                        "Yahoo Finance가 제공하는 해당 시간외 호가를 우선 반영합니다. "
-                        "시간외 호가가 없거나 국내 종목이면 정규장 최신 시세를 사용합니다."
+                        "Yahoo Finance의 시간외 호가와 프리·애프터 포함 1분봉을 조회합니다. "
+                        "둘 다 확인할 수 없으면 기존 저장 가격을 유지하고 조회 실패로 표시합니다. "
+                        "국내 종목은 최신 정규장 시세를 사용합니다."
                     ),
                 )
 
