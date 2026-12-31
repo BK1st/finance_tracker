@@ -1018,10 +1018,10 @@ def _select_daily_base_price(
     market_state,
     include_extended_hours,
 ):
-    """애프터마켓 실시간 시세만 당일 정규장 종가를 기준가로 사용한다."""
+    """프리·애프터마켓은 가장 최근 정규장 종가를 기준가로 사용한다."""
     if (
         include_extended_hours
-        and market_state in {"POST", "POSTPOST"}
+        and market_state in {"PRE", "PREPRE", "POST", "POSTPOST"}
         and latest_close is not None
         and not pd.isna(latest_close)
         and latest_close > 0
