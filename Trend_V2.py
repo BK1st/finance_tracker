@@ -600,20 +600,56 @@ def lookup_market_price(price_index, ticker, target_date, fallback_first=False):
   return float(ticker_data['values'][position])
 
 
+def get_annual_baseline_date(end_date):
+  end_year = pd.Timestamp(end_date).year
+  return pd.Timestamp(year=end_year - 1, month=12, day=31)
+
+
 def build_bj_account_performance(
     account_num, market_price_index, cash_flow_index, snapshot_index,
     baseline_amount, target_dates, end_date, frequency, query_start_date,
     summary_mode=False, selection_only=False,
+    derive_baseline_from_snapshot=False,
+    annual_baseline_date=None,
 ):
   query_start = pd.Timestamp(query_start_date)
+  year_end = pd.Timestamp(
+      annual_baseline_date or BJ_YEAR_END_BASELINE_DATE
+  )
+  baseline_snapshot_date = (
+      get_snapshot_date_at_or_before(
+          snapshot_index, year_end, fallback_earliest=False
+      )
+      if derive_baseline_from_snapshot else None
+  )
+  annual_baseline_available = (
+      not derive_baseline_from_snapshot
+      or baseline_snapshot_date is not None
+  )
+  annual_metrics_enabled = (
+      annual_baseline_available
+      and (
+          not selection_only
+          or derive_baseline_from_snapshot
+      )
+  )
   cutoff = (
-      query_start - pd.Timedelta(days=1)
-      if selection_only else pd.Timestamp(BJ_PORTFOLIO_ASSUMED_FROM)
+      year_end
+      if derive_baseline_from_snapshot and annual_baseline_available
+      else (
+          query_start - pd.Timedelta(days=1)
+          if selection_only else pd.Timestamp(BJ_PORTFOLIO_ASSUMED_FROM)
+      )
+  )
+  calculation_start = (
+      min(query_start - pd.Timedelta(days=1), cutoff)
+      if selection_only and derive_baseline_from_snapshot
+      else cutoff
   )
   end_ts = pd.Timestamp(end_date)
   if not selection_only and end_ts < cutoff:
     return {}
-  calendar = pd.date_range(cutoff, end_ts, freq='D')
+  calendar = pd.date_range(calculation_start, end_ts, freq='D')
 
   if summary_mode:
     scheduled_dates = calendar[:0]
@@ -632,11 +668,12 @@ def build_bj_account_performance(
   calc_dates.update(
       pd.Timestamp(target_date)
       for target_date in target_dates
-      if pd.Timestamp(target_date) >= cutoff
+      if pd.Timestamp(target_date) >= calculation_start
   )
-  if query_start >= cutoff:
+  if query_start >= calculation_start:
     calc_dates.add(query_start)
     calc_dates.add(query_start - pd.Timedelta(days=1))
+  calc_dates.add(calculation_start)
   calc_dates.add(cutoff)
   calc_dates = sorted(calc_dates)
 
@@ -654,7 +691,7 @@ def build_bj_account_performance(
   def cumulative_net_flow(finish_date):
     return cash_flow_amount_between(
         account_cash_flows,
-        pd.Timestamp(BJ_YEAR_END_BASELINE_DATE),
+        year_end,
         finish_date,
     )
 
@@ -671,7 +708,11 @@ def build_bj_account_performance(
   previous_eval_ex_fx = None
   previous_date = None
   cumulative_profit_ex_fx = None
-  selection_start_date = max(query_start, cutoff)
+  effective_baseline_amount = float(baseline_amount)
+  effective_baseline_amount_ex_fx = float(baseline_amount)
+  selection_start_date = (
+      query_start if selection_only else max(query_start, cutoff)
+  )
   selection_start_eval = None
 
   for target_date in calc_dates:
@@ -701,6 +742,14 @@ def build_bj_account_performance(
       total_eval += quantity * price * multiplier
       total_eval_ex_fx += quantity * price * multiplier_ex_fx
 
+    if (
+        derive_baseline_from_snapshot
+        and annual_baseline_available
+        and target_date == cutoff
+    ):
+      effective_baseline_amount = total_eval
+      effective_baseline_amount_ex_fx = total_eval_ex_fx
+
     if target_date == selection_start_date:
       selection_start_eval = (
           previous_eval
@@ -710,9 +759,9 @@ def build_bj_account_performance(
 
     cumulative_profit = (
         np.nan
-        if selection_only else
+        if not annual_metrics_enabled or target_date < cutoff else
         total_eval
-        - float(baseline_amount)
+        - effective_baseline_amount
         - cumulative_net_flow(target_date)
     )
     selection_cumulative_profit = (
@@ -756,16 +805,22 @@ def build_bj_account_performance(
 
     cumulative_return_base = (
         np.nan
-        if selection_only else
+        if not annual_metrics_enabled or target_date < cutoff else
         adjusted_return_base(
-            float(baseline_amount),
-            pd.Timestamp(BJ_YEAR_END_BASELINE_DATE),
+            effective_baseline_amount,
+            year_end,
             target_date,
         )
     )
 
-    if target_date == cutoff:
+    if target_date < cutoff:
       cumulative_profit_ex_fx = cumulative_profit
+    elif target_date == cutoff:
+      cumulative_profit_ex_fx = (
+          0.0
+          if derive_baseline_from_snapshot and annual_baseline_available
+          else cumulative_profit
+      )
     elif target_date > cutoff:
       if cumulative_profit_ex_fx is None:
         raise RuntimeError(
@@ -785,7 +840,15 @@ def build_bj_account_performance(
         'period_profit_ex_fx': period_profit_ex_fx,
         'cumulative_profit_ex_fx': cumulative_profit_ex_fx,
         'period_base_ex_fx': period_base_ex_fx,
-        'cumulative_base_ex_fx': cumulative_return_base,
+        'cumulative_base_ex_fx': (
+            np.nan
+            if not annual_metrics_enabled or target_date < cutoff
+            else adjusted_return_base(
+                effective_baseline_amount_ex_fx,
+                year_end,
+                target_date,
+            )
+        ),
     }
     previous_eval = total_eval
     previous_eval_ex_fx = total_eval_ex_fx
@@ -1971,14 +2034,10 @@ def style_trend_report_table(table):
       '선택구간 누적 수익률 (%)': '구간수익률\n(%)',
       '고점 대비 하락 금액 (원)': '고점대비 하락액\n(원)',
       '고점 대비 하락률 (%)': '고점대비 하락률\n(%)',
-      'BJ 올해 누적 평가손익': 'BJ 올해손익\n(원)',
-      'BJ 올해 누적 평가손익 (7/31 이후 환차손 제외 추정)': (
-          'BJ 올해손익*\n(원)'
-      ),
-      'BJ 올해 누적 수익률': 'BJ 올해수익률\n(%)',
-      'BJ 올해 누적 수익률 (7/31 이후 환차손 제외 추정)': (
-          'BJ 올해수익률*\n(%)'
-      ),
+      '연간 수익 (원)': '연간 수익\n(원)',
+      '연간 수익* (원)': '연간 수익*\n(원)',
+      '연간 수익률 (%)': '연간 수익률\n(%)',
+      '연간 수익률* (%)': '연간 수익률*\n(%)',
   }
   for column in table.columns:
     if column not in numeric_columns:
@@ -3237,6 +3296,14 @@ if menu in (
           account for account in selected_accounts
           if whose_mapping.get(account) == 'BJ'
       ]
+      selected_sh_accounts = [
+          account for account in selected_accounts
+          if whose_mapping.get(account) != 'BJ'
+      ]
+      annual_baseline_date = get_annual_baseline_date(end_date)
+      use_snapshot_annual_baseline = (
+          pd.Timestamp(end_date).year >= 2027
+      )
       saved_baselines = dict(zip(
           year_end_value_df['account_num'].astype(str),
           year_end_value_df['baseline_amount'],
@@ -3244,7 +3311,7 @@ if menu in (
       missing_bj_baselines = [
           account for account in selected_bj_accounts
           if account not in saved_baselines or saved_baselines[account] <= 0
-      ]
+      ] if not use_snapshot_annual_baseline else []
       if missing_bj_baselines:
         st.warning(
             '다음 BJ 계좌의 2025년 말 평가금액이 미등록입니다. '
@@ -3267,6 +3334,15 @@ if menu in (
               pd.Timestamp(BJ_PORTFOLIO_ASSUMED_FROM) - pd.Timedelta(days=10)
           ).strftime('%Y-%m-%d')
           s_str = min(s_str, bj_history_start)
+        if (
+            (selected_bj_accounts or selected_sh_accounts)
+            and use_snapshot_annual_baseline
+        ):
+          sh_annual_history_start = (
+              annual_baseline_date
+              - pd.Timedelta(days=10)
+          ).strftime('%Y-%m-%d')
+          s_str = min(s_str, sh_annual_history_start)
         e_str = (history_end_date + pd.Timedelta(days=2)).strftime('%Y-%m-%d')
         market_data = fetch_market_data(
             fetch_tickers, s_str, e_str, force_refresh=refresh_market_button
@@ -3433,19 +3509,33 @@ if menu in (
         account_snapshot_index = build_snapshot_index(account_pf_all)
         account_baseline = baseline_by_account.get(acc)
         account_performance = {}
-        if whose_val == 'BJ' and account_baseline is not None:
+        if (
+            whose_val == 'BJ'
+            and (
+                account_baseline is not None
+                or use_snapshot_annual_baseline
+            )
+        ):
           baseline_row = account_baseline
           account_performance = build_bj_account_performance(
               acc,
               market_price_index,
               cash_flow_index,
               account_snapshot_index,
-              baseline_row['baseline_amount'],
+              (
+                  0
+                  if use_snapshot_annual_baseline
+                  else baseline_row['baseline_amount']
+              ),
               target_dates,
               end_date,
               option_freq,
               start_date,
               summary_mode=(menu == 'SUMMARY'),
+              derive_baseline_from_snapshot=(
+                  use_snapshot_annual_baseline
+              ),
+              annual_baseline_date=annual_baseline_date,
           )
         elif whose_val != 'BJ':
           account_performance = build_bj_account_performance(
@@ -3460,6 +3550,10 @@ if menu in (
               start_date,
               summary_mode=(menu == 'SUMMARY'),
               selection_only=True,
+              derive_baseline_from_snapshot=(
+                  use_snapshot_annual_baseline
+              ),
+              annual_baseline_date=annual_baseline_date,
           )
 
         account_pf_all_sorted = account_pf_all.sort_values('record_date', ascending=False)
@@ -3984,14 +4078,13 @@ if menu in (
         selected_accounts_filter = []
         selected_cat4_filter = []
         st.markdown(f'### 📊 [{prefix}] 전체 종합 비교 분석')
-        if (raw_df['whose'] == 'BJ').any():
+        if raw_df['whose'].isin(['BJ', 'SH']).any():
           st.caption(
               '선택구간 누적손익은 조회 구간 첫 평가액 대비 증감입니다. '
-              'BJ 올해 누적손익은 2025년 말 기준액으로 별도 표시합니다. '
-              '환차손 제외 연 누적 추정치는 2026-07-31까지 기존 누적손익을 '
-              '유지하고, 이후 주기 손익만 고정환율 기준으로 반영합니다. '
-              '조회 시작일이 2026-07-31 이전이면 7/31 환율, 이후이면 '
-              '조회 시작일 환율을 고정 기준으로 사용합니다.'
+              '연간 수익은 조회 종료일 직전 연도 12월 31일 평가액을 기준으로 '
+              '입출금을 반영합니다. 2026년 조회에서는 BJ만 연간 지표를 표시하며, '
+              'SH 계좌는 기준일 이전 평가 이력이 없으면 계산되지 않습니다. '
+              '환차손 제외 연간 수익은 고정환율 기준 추정치입니다.'
           )
 
         # 계좌 필터 및 Category4 필터 조건 다중 선택 지원 (보유항목별 등)
@@ -4258,8 +4351,25 @@ if menu in (
                 bj_period_bases, on=['Date', group_col], how='left'
             )
 
+            annual_account_rows = df_curr.drop_duplicates(
+                ['Date', 'account_num']
+            )
+            annual_metrics = (
+                annual_account_rows.groupby(['Date', group_col])[
+                    [bj_cumulative_col, bj_cumulative_base_col]
+                ]
+                .agg(lambda values: values.sum(min_count=1))
+                .reset_index()
+                .rename(columns={
+                    bj_cumulative_col: '연간 누적손익',
+                    bj_cumulative_base_col: '연간 누적기준액',
+                })
+            )
             combined = sh_agg.merge(
                 bj_agg, on=['Date', group_col], how='outer'
+            )
+            combined = combined.merge(
+                annual_metrics, on=['Date', group_col], how='outer'
             )
             combined['주기별 평가손익'] = combined[
                 ['sh_period_profit', 'bj_period_profit']
@@ -4283,12 +4393,10 @@ if menu in (
                 combined['sh_start_value'].fillna(0)
                 + combined[bj_selected_base_col].fillna(0)
             )
-            combined['BJ 올해 누적손익'] = combined['bj_cumulative_profit']
-            combined['BJ 올해 누적기준액'] = combined['bj_start_value']
-            combined['BJ 올해 누적 수익률'] = np.where(
-                combined['BJ 올해 누적기준액'] > 0,
-                combined['BJ 올해 누적손익']
-                / combined['BJ 올해 누적기준액'] * 100,
+            combined['연간 수익률'] = np.where(
+                combined['연간 누적기준액'] > 0,
+                combined['연간 누적손익']
+                / combined['연간 누적기준액'] * 100,
                 np.nan,
             )
             combined['주기기준액'] = combined[
@@ -4304,9 +4412,9 @@ if menu in (
                         '주기별 평가손익',
                         '선택구간 누적손익',
                         '선택구간 기준액',
-                        'BJ 올해 누적손익',
-                        'BJ 올해 누적기준액',
-                        'BJ 올해 누적 수익률',
+                        '연간 누적손익',
+                        '연간 누적기준액',
+                        '연간 수익률',
                         '주기기준액',
                         'has_bj_baseline',
                     ]
@@ -4544,15 +4652,15 @@ if menu in (
         st.caption(summary_caption)
         ex_summary = st.toggle('🔀 환차손 제외 결과로 보기', key=f'ex_summary_{prefix}')
         show_bj_ex_fx_estimate = ex_summary
-        bj_year_profit_label = (
-            'BJ 올해 누적 평가손익 (7/31 이후 환차손 제외 추정)'
+        annual_profit_label = (
+            '연간 수익* (원)'
             if show_bj_ex_fx_estimate
-            else 'BJ 올해 누적 평가손익'
+            else '연간 수익 (원)'
         )
-        bj_year_return_label = (
-            'BJ 올해 누적 수익률 (7/31 이후 환차손 제외 추정)'
+        annual_return_label = (
+            '연간 수익률* (%)'
             if show_bj_ex_fx_estimate
-            else 'BJ 올해 누적 수익률'
+            else '연간 수익률 (%)'
         )
         
         grp_agg_summary = get_grp_agg(ex_summary)
@@ -4619,8 +4727,8 @@ if menu in (
         summary_table_data = []
         total_eval_sum = 0
         total_pl_sum = 0
-        total_bj_year_base_sum = 0
-        show_bj_year_columns = group_col not in [
+        total_annual_base_sum = 0
+        show_annual_columns = group_col not in [
             'category1', 'category2', 'category4', 'item_name'
         ]
 
@@ -4643,23 +4751,23 @@ if menu in (
             else:
               drawdown_amount = drawdown_rate = np.nan
 
-            final_bj_year_profit = (
-                sub['BJ 올해 누적손익'].iloc[-1]
-                if 'BJ 올해 누적손익' in sub.columns else np.nan
+            final_annual_profit = (
+                sub['연간 누적손익'].iloc[-1]
+                if '연간 누적손익' in sub.columns else np.nan
             )
-            final_bj_year_return = (
-                sub['BJ 올해 누적 수익률'].iloc[-1]
-                if 'BJ 올해 누적 수익률' in sub.columns else np.nan
+            final_annual_return = (
+                sub['연간 수익률'].iloc[-1]
+                if '연간 수익률' in sub.columns else np.nan
             )
-            final_bj_year_base = (
-                sub['BJ 올해 누적기준액'].iloc[-1]
-                if 'BJ 올해 누적기준액' in sub.columns else np.nan
+            final_annual_base = (
+                sub['연간 누적기준액'].iloc[-1]
+                if '연간 누적기준액' in sub.columns else np.nan
             )
 
             total_eval_sum += final_eval
             total_pl_sum += final_p_loss if pd.notna(final_p_loss) else 0
-            if pd.notna(final_bj_year_base):
-              total_bj_year_base_sum += final_bj_year_base
+            if pd.notna(final_annual_base):
+              total_annual_base_sum += final_annual_base
 
             summary_row = {
                 prefix: grp,
@@ -4671,23 +4779,28 @@ if menu in (
             if show_group_drawdown:
               summary_row['고점 대비 하락 금액 (원)'] = drawdown_amount
               summary_row['고점 대비 하락률 (%)'] = drawdown_rate
-            if show_bj_year_columns:
-              summary_row[bj_year_profit_label] = final_bj_year_profit
-              summary_row[bj_year_return_label] = final_bj_year_return
+            if show_annual_columns:
+              summary_row[annual_profit_label] = final_annual_profit
+              summary_row[annual_return_label] = final_annual_return
             summary_table_data.append(summary_row)
 
-        if show_bj_year_columns:
-          total_bj_year_profit = sum(
-              row[bj_year_profit_label]
+        if show_annual_columns:
+          annual_profit_values = [
+              row[annual_profit_label]
               for row in summary_table_data
-              if pd.notna(row[bj_year_profit_label])
+              if pd.notna(row[annual_profit_label])
+          ]
+          total_annual_profit = (
+              sum(annual_profit_values)
+              if annual_profit_values else np.nan
           )
-          total_bj_year_return = (
-              total_bj_year_profit / total_bj_year_base_sum * 100
-              if total_bj_year_base_sum > 0 else np.nan
+          total_annual_return = (
+              total_annual_profit / total_annual_base_sum * 100
+              if pd.notna(total_annual_profit) and total_annual_base_sum > 0
+              else np.nan
           )
         else:
-          total_bj_year_profit = total_bj_year_return = np.nan
+          total_annual_profit = total_annual_return = np.nan
 
         for row in summary_table_data:
           row['점유율 (%)'] = (row['_eval'] / total_eval_sum * 100) if total_eval_sum > 0 else 0
@@ -4726,9 +4839,9 @@ if menu in (
           )
           total_summary_row['고점 대비 하락 금액 (원)'] = total_drawdown_amount
           total_summary_row['고점 대비 하락률 (%)'] = total_drawdown_rate
-        if show_bj_year_columns:
-          total_summary_row[bj_year_profit_label] = total_bj_year_profit
-          total_summary_row[bj_year_return_label] = total_bj_year_return
+        if show_annual_columns:
+          total_summary_row[annual_profit_label] = total_annual_profit
+          total_summary_row[annual_return_label] = total_annual_return
         summary_table_data.append(total_summary_row)
 
         summary_df = pd.DataFrame(summary_table_data)
@@ -4744,8 +4857,8 @@ if menu in (
               '고점 대비 하락 금액 (원)',
               '고점 대비 하락률 (%)',
           ])
-        if show_bj_year_columns:
-          cols.extend([bj_year_profit_label, bj_year_return_label])
+        if show_annual_columns:
+          cols.extend([annual_profit_label, annual_return_label])
         summary_df = summary_df[[c for c in cols if c in summary_df.columns]]
 
         summary_table, summary_column_config = style_trend_report_table(
@@ -5429,14 +5542,13 @@ if menu in (
 
       def render_total_whose_charts(raw_df):
         st.markdown('### 📊 [전체 합산 - WHOSE별 분석]')
-        if (raw_df['whose'] == 'BJ').any():
+        if raw_df['whose'].isin(['BJ', 'SH']).any():
           st.caption(
               '선택구간 누적손익은 조회 구간 첫 평가액 대비 증감입니다. '
-              'BJ 올해 누적손익은 2025년 말 기준액으로 별도 표시합니다. '
-              '환차손 제외 연 누적 추정치는 2026-07-31까지 기존 누적손익을 '
-              '유지하고, 이후 주기 손익만 고정환율 기준으로 반영합니다. '
-              '조회 시작일이 2026-07-31 이전이면 7/31 환율, 이후이면 '
-              '조회 시작일 환율을 고정 기준으로 사용합니다.'
+              '연간 수익은 조회 종료일 직전 연도 12월 31일 평가액을 기준으로 '
+              '입출금을 반영합니다. 2026년 조회에서는 BJ만 연간 지표를 표시하며, '
+              'SH 계좌는 기준일 이전 평가 이력이 없으면 계산되지 않습니다. '
+              '환차손 제외 연간 수익은 고정환율 기준 추정치입니다.'
           )
 
         def get_whose_agg(use_ex_fx):
@@ -5533,6 +5645,30 @@ if menu in (
               sh_mask, '계좌기준_주기기준액'
           ]
 
+          annual_account_rows = df_curr.drop_duplicates(
+              ['Date', 'account_num']
+          )
+          annual_metrics = (
+              annual_account_rows.groupby(['Date', 'whose'])[
+                  [bj_cumulative_col, bj_cumulative_base_col]
+              ]
+              .agg(lambda values: values.sum(min_count=1))
+              .reset_index()
+              .rename(columns={
+                  bj_cumulative_col: '연간 누적손익',
+                  bj_cumulative_base_col: '연간 누적기준액',
+              })
+          )
+          grp_agg = grp_agg.merge(
+              annual_metrics, on=['Date', 'whose'], how='left'
+          )
+          grp_agg['연간 수익률'] = np.where(
+              grp_agg['연간 누적기준액'] > 0,
+              grp_agg['연간 누적손익']
+              / grp_agg['연간 누적기준액'] * 100,
+              np.nan,
+          )
+
           grp_agg['수익률'] = np.where(
               grp_agg['원금'] > 0, (grp_agg['평가손익'] / grp_agg['원금']) * 100, 0
           )
@@ -5601,9 +5737,6 @@ if menu in (
           bj_by_date = bj_agg.to_dict('index')
           grp_agg['bj_base'] = np.nan
           grp_agg['bj_selection_base'] = np.nan
-          grp_agg['BJ 올해 누적손익'] = np.nan
-          grp_agg['BJ 올해 누적기준액'] = np.nan
-          grp_agg['BJ 올해 누적 수익률'] = np.nan
           grp_agg.loc[grp_agg['whose'] == 'BJ', '합산기준액'] = np.nan
           for row_index, row in grp_agg[grp_agg['whose'] == 'BJ'].iterrows():
             bj_metrics = bj_by_date.get(row['Date'])
@@ -5637,13 +5770,6 @@ if menu in (
             grp_agg.at[row_index, 'bj_selection_base'] = bj_metrics[
                 'bj_selection_base'
             ]
-            grp_agg.at[row_index, 'BJ 올해 누적손익'] = year_profit
-            grp_agg.at[row_index, 'BJ 올해 누적기준액'] = bj_metrics['bj_base']
-            grp_agg.at[row_index, 'BJ 올해 누적 수익률'] = (
-                year_profit / bj_metrics['bj_base'] * 100
-                if pd.notna(bj_metrics['bj_base'])
-                and bj_metrics['bj_base'] > 0 else np.nan
-            )
             period_base = bj_metrics['bj_period_base']
             grp_agg.at[row_index, '주기별 수익률'] = (
                 bj_metrics['bj_period_profit'] / period_base * 100
@@ -5683,15 +5809,15 @@ if menu in (
         st.markdown('### 📋 [전체 합산] WHOSE별 최종 핵심지표 요약 표')
         ex_whose_summary = st.toggle('🔀 환차손 제외 결과로 보기', key=f'ex_whose_summary_total')
         show_bj_ex_fx_estimate = ex_whose_summary
-        bj_year_profit_label = (
-            'BJ 올해 누적 평가손익 (7/31 이후 환차손 제외 추정)'
+        annual_profit_label = (
+            '연간 수익* (원)'
             if show_bj_ex_fx_estimate
-            else 'BJ 올해 누적 평가손익'
+            else '연간 수익 (원)'
         )
-        bj_year_return_label = (
-            'BJ 올해 누적 수익률 (7/31 이후 환차손 제외 추정)'
+        annual_return_label = (
+            '연간 수익률* (%)'
             if show_bj_ex_fx_estimate
-            else 'BJ 올해 누적 수익률'
+            else '연간 수익률 (%)'
         )
         
         agg_whose_summary = get_whose_agg(ex_whose_summary)
@@ -5740,7 +5866,7 @@ if menu in (
         whose_summary_data = []
         total_eval_sum = 0
         total_pl_sum = 0
-        total_bj_year_base_sum = 0
+        total_annual_base_sum = 0
 
         for w in whose_list:
           sub = agg_whose_summary[agg_whose_summary['whose'] == w]
@@ -5752,23 +5878,23 @@ if menu in (
             drawdown_amount, drawdown_rate = calculate_drawdown(
                 final_eval, peak_eval
             )
-            final_bj_year_profit = (
-                sub['BJ 올해 누적손익'].iloc[-1]
-                if 'BJ 올해 누적손익' in sub.columns else np.nan
+            final_annual_profit = (
+                sub['연간 누적손익'].iloc[-1]
+                if '연간 누적손익' in sub.columns else np.nan
             )
-            final_bj_year_base = (
-                sub['BJ 올해 누적기준액'].iloc[-1]
-                if 'BJ 올해 누적기준액' in sub.columns else np.nan
+            final_annual_base = (
+                sub['연간 누적기준액'].iloc[-1]
+                if '연간 누적기준액' in sub.columns else np.nan
             )
-            final_bj_year_return = (
-                sub['BJ 올해 누적 수익률'].iloc[-1]
-                if 'BJ 올해 누적 수익률' in sub.columns else np.nan
+            final_annual_return = (
+                sub['연간 수익률'].iloc[-1]
+                if '연간 수익률' in sub.columns else np.nan
             )
 
             total_eval_sum += final_eval
             total_pl_sum += final_p_loss if pd.notna(final_p_loss) else 0
-            if pd.notna(final_bj_year_base):
-              total_bj_year_base_sum += final_bj_year_base
+            if pd.notna(final_annual_base):
+              total_annual_base_sum += final_annual_base
 
             whose_summary_data.append({
                 'WHOSE': w,
@@ -5777,8 +5903,8 @@ if menu in (
                 '선택구간 누적 수익률 (%)': final_ret,
                 '고점 대비 하락 금액 (원)': drawdown_amount,
                 '고점 대비 하락률 (%)': drawdown_rate,
-                bj_year_profit_label: final_bj_year_profit,
-                bj_year_return_label: final_bj_year_return,
+                annual_profit_label: final_annual_profit,
+                annual_return_label: final_annual_return,
                 '_eval': final_eval,
             })
 
@@ -5799,8 +5925,8 @@ if menu in (
               '고점 대비 하락률 (%)': st.session_state.get(
                   'trend_index_drawdown_rates', {}
               ).get(benchmark_label, np.nan),
-              bj_year_profit_label: np.nan,
-              bj_year_return_label: np.nan,
+              annual_profit_label: np.nan,
+              annual_return_label: np.nan,
           })
 
         total_ret = calculate_combined_cumulative_return(
@@ -5811,14 +5937,19 @@ if menu in (
         total_drawdown_amount, total_drawdown_rate = calculate_drawdown(
             total_eval_sum, history_total_peak
         )
-        total_bj_year_profit = sum(
-            row[bj_year_profit_label]
+        annual_profit_values = [
+            row[annual_profit_label]
             for row in whose_summary_data
-            if pd.notna(row[bj_year_profit_label])
+            if pd.notna(row[annual_profit_label])
+        ]
+        total_annual_profit = (
+            sum(annual_profit_values)
+            if annual_profit_values else np.nan
         )
-        total_bj_year_return = (
-            total_bj_year_profit / total_bj_year_base_sum * 100
-            if total_bj_year_base_sum > 0 else np.nan
+        total_annual_return = (
+            total_annual_profit / total_annual_base_sum * 100
+            if pd.notna(total_annual_profit) and total_annual_base_sum > 0
+            else np.nan
         )
         whose_summary_data.append({
             'WHOSE': '전체 합산',
@@ -5827,8 +5958,8 @@ if menu in (
             '선택구간 누적 수익률 (%)': total_ret,
             '고점 대비 하락 금액 (원)': total_drawdown_amount,
             '고점 대비 하락률 (%)': total_drawdown_rate,
-            bj_year_profit_label: total_bj_year_profit,
-            bj_year_return_label: total_bj_year_return,
+            annual_profit_label: total_annual_profit,
+            annual_return_label: total_annual_return,
             '점유율 (%)': 100.0 if total_eval_sum > 0 else 0.0,
         })
 
@@ -5841,8 +5972,8 @@ if menu in (
             '선택구간 누적 수익률 (%)',
             '고점 대비 하락 금액 (원)',
             '고점 대비 하락률 (%)',
-            bj_year_profit_label,
-            bj_year_return_label,
+            annual_profit_label,
+            annual_return_label,
         ]
         whose_summary_df = whose_summary_df[[c for c in cols_w if c in whose_summary_df.columns]]
 
