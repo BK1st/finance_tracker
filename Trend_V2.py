@@ -6162,6 +6162,68 @@ if menu in (
             secondary_y=True,
         )
 
+        total_profit_by_date = (
+            agg2.groupby('Chart_Date')[
+                ['주기별 평가손익', '선택구간 누적손익']
+            ]
+            .agg(lambda values: values.sum(min_count=1))
+            .reset_index()
+        )
+        fig2_total = make_subplots(specs=[[{'secondary_y': True}]])
+        fig2_total.add_trace(
+            go.Bar(
+                x=total_profit_by_date['Chart_Date'],
+                y=total_profit_by_date['주기별 평가손익'],
+                name='전체 주기별 평가손익',
+                marker_color='#2b5c8f',
+            ),
+            secondary_y=False,
+        )
+        fig2_total.add_trace(
+            go.Scatter(
+                x=total_profit_by_date['Chart_Date'],
+                y=total_profit_by_date['선택구간 누적손익'],
+                name='전체 선택구간 누적손익',
+                mode='lines+markers',
+                line=dict(color='#ff7f0e', width=3),
+            ),
+            secondary_y=True,
+        )
+        fig2_total.update_layout(
+            title=dict(
+                text=(
+                    '2-1. [전체 합산] 주기별 평가손익 및 선택구간 '
+                    f'누적 평가손익 (WHOSE 통합){suf_w2}'
+                ),
+                y=0.95,
+                x=0.01,
+                xanchor='left',
+                yanchor='top',
+                yref='container',
+            ),
+            barmode='group',
+            hovermode='closest',
+            height=500,
+            margin=margin_w2,
+            showlegend=show_w2,
+            legend=leg_cfg_w2,
+        )
+        fig2_total.update_xaxes(
+            type='category',
+            categoryorder='array',
+            categoryarray=date_order_list,
+        )
+        fig2_total.update_yaxes(
+            title_text='전체 주기별 평가손익 (원)',
+            tickformat=',.0f',
+            secondary_y=False,
+        )
+        fig2_total.update_yaxes(
+            title_text='전체 선택구간 누적손익 (원)',
+            tickformat=',.0f',
+            secondary_y=True,
+        )
+
         agg3a = get_whose_agg(ex_w3)
         fig3a = go.Figure()
         for w in whose_list:
@@ -6294,6 +6356,9 @@ if menu in (
         if num_cols == 1:
           render_resizable_plotly_chart(fig1, key='trend_w_fig1')
           render_resizable_plotly_chart(fig2, key='trend_w_fig2')
+          render_resizable_plotly_chart(
+              fig2_total, key='trend_w_fig2_total'
+          )
           render_resizable_plotly_chart(fig3a, key='trend_w_fig3a')
           render_resizable_plotly_chart(fig3b, key='trend_w_fig3b')
         elif num_cols == 2:
@@ -6304,9 +6369,12 @@ if menu in (
             render_resizable_plotly_chart(fig2, key='trend_w_fig2')
           c_c, c_d = st.columns(2)
           with c_c:
-            render_resizable_plotly_chart(fig3a, key='trend_w_fig3a')
+            render_resizable_plotly_chart(
+                fig2_total, key='trend_w_fig2_total'
+            )
           with c_d:
-            render_resizable_plotly_chart(fig3b, key='trend_w_fig3b')
+            render_resizable_plotly_chart(fig3a, key='trend_w_fig3a')
+          render_resizable_plotly_chart(fig3b, key='trend_w_fig3b')
         else:
           c_a, c_b, c_c = st.columns(3)
           with c_a:
@@ -6314,8 +6382,14 @@ if menu in (
           with c_b:
             render_resizable_plotly_chart(fig2, key='trend_w_fig2')
           with c_c:
+            render_resizable_plotly_chart(
+                fig2_total, key='trend_w_fig2_total'
+            )
+          c_d, c_e, _ = st.columns(3)
+          with c_d:
             render_resizable_plotly_chart(fig3a, key='trend_w_fig3a')
-          render_resizable_plotly_chart(fig3b, key='trend_w_fig3b')
+          with c_e:
+            render_resizable_plotly_chart(fig3b, key='trend_w_fig3b')
 
         if menu == '트렌드 리포트':
             return
